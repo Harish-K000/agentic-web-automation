@@ -1,0 +1,39 @@
+{
+  "startTime": "2026-06-01T19:53:55.220Z",
+  "endTime": "2026-06-01T19:54:02.624Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "autopilot",
+    "blocker": {
+      "errorCode": "NAVIGATOR_STUCK",
+      "message": "No applyable job link found on the aggregator page."
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T19:53:55.462Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "autopilot"
+        }
+      },
+      {
+        "ts": "2026-06-01T19:53:55.462Z",
+        "phase": "autopilot:start"
+      },
+      {
+        "ts": "2026-06-01T19:54:02.615Z",
+        "phase": "autopilot:done",
+        "detail": {
+          "status": "blocked",
+          "movesUsed": 2,
+          "visited": 2
+        }
+      }
+    ]
+  }
+}

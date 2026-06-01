@@ -1,0 +1,8 @@
+{"ts":"2026-06-01T17:36:38.736Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T17:36:38.735Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T17:36:38.746Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-06-01T17:37:02.393Z","type":"recipe_action","step":1,"action":"ClickPrimaryAction"}
+{"ts":"2026-06-01T17:37:04.477Z","type":"recipe_required_field_missing","step":2,"fieldIntent":"personal.email"}
+{"ts":"2026-06-01T17:37:04.477Z","type":"recipe_action","step":2,"action":"FillField","fieldIntent":"personal.email"}
+{"ts":"2026-06-01T17:37:04.478Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"USER_INPUT_REQUIRED"}}
+{"ts":"2026-06-01T17:37:04.480Z","kind":"issue","type":"discovery_verification_failed","summary":"fail; terminal_status, no_unresolved_blocker","blocker":"USER_INPUT_REQUIRED"}

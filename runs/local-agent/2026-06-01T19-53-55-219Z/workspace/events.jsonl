@@ -1,0 +1,8 @@
+{"ts":"2026-06-01T19:53:55.462Z","type":"mode_event","phase":"router:start","detail":{"mode":"autopilot"}}
+{"ts":"2026-06-01T19:53:55.463Z","type":"mode_event","phase":"autopilot:start","detail":{"task":"Apply to a new grad software engineer role","maxMoves":3}}
+{"ts":"2026-06-01T19:53:55.462Z","type":"mode_event","phase":"autopilot:start"}
+{"ts":"2026-06-01T19:53:57.687Z","type":"mode_event","phase":"autopilot:classify","detail":{"move":1,"type":"unknown","confidence":0.75,"reason":"vision fallback (DOM was 'unknown'@0.3)","usedVision":true,"url":"about:blank"}}
+{"ts":"2026-06-01T19:54:01.437Z","type":"mode_event","phase":"autopilot:step_brain","detail":{"status":"complete"}}
+{"ts":"2026-06-01T19:54:01.731Z","type":"mode_event","phase":"autopilot:classify","detail":{"move":2,"type":"github-job-repo","confidence":0.9,"reason":"github.com job-listing repository","usedVision":false,"url":"https://github.com/SimplifyJobs/New-Grad-Positions"}}
+{"ts":"2026-06-01T19:54:02.615Z","type":"mode_event","phase":"autopilot:aggregator","detail":{"ok":false}}
+{"ts":"2026-06-01T19:54:02.615Z","type":"mode_event","phase":"autopilot:done","detail":{"status":"blocked","movesUsed":2,"visited":2}}

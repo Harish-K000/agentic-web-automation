@@ -1,0 +1,42 @@
+{
+  "task": "Apply for the Lead Software Engineer position at Guardian Life.",
+  "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+  "startTime": "2026-06-01T19:39:50.078Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T19:39:53.382Z",
+  "analysis": {
+    "mode": "autopilot",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Save and Continue button not found."
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T19:39:50.147Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "autopilot"
+        }
+      },
+      {
+        "ts": "2026-06-01T19:39:50.148Z",
+        "phase": "autopilot:start"
+      },
+      {
+        "ts": "2026-06-01T19:39:53.365Z",
+        "phase": "autopilot:done",
+        "detail": {
+          "status": "blocked",
+          "movesUsed": 1,
+          "visited": 1
+        }
+      }
+    ]
+  }
+}

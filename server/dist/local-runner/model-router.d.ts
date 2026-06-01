@@ -15,7 +15,7 @@
  * A text-only --model (e.g. qwen3-coder-next) therefore NEVER breaks screenshot
  * SoM — vision falls back to the configured vision model.
  */
-export type ModelRole = "developerBrain" | "router" | "discovery" | "repair" | "somText" | "somVision" | "finalVision";
+export type ModelRole = "developerBrain" | "router" | "discovery" | "repair" | "somText" | "somVision" | "finalVision" | "navigator" | "navigatorVision";
 export declare const ROLE_DEFAULTS: Record<ModelRole, string>;
 type Env = Record<string, string | undefined>;
 /**
@@ -39,6 +39,8 @@ export interface ModelRouting {
     somTextModel: string;
     somVisionModel: string;
     finalVisionModel: string;
+    navigatorModel: string;
+    navigatorVisionModel: string;
 }
 /** Resolve all role models at once (for startup logging + live.json). */
 export declare function resolveRouting(cliModel?: string, env?: Env): ModelRouting;

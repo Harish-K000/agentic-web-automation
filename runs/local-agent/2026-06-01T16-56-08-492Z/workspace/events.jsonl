@@ -1,0 +1,6 @@
+{"ts":"2026-06-01T16:56:08.738Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T16:56:08.738Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T16:56:08.761Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-06-01T16:56:26.328Z","type":"recipe_action","step":1,"action":"ClickPrimaryAction","fieldIntent":"applyNowButton"}
+{"ts":"2026-06-01T16:56:26.348Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"USER_INPUT_REQUIRED"}}
+{"ts":"2026-06-01T16:56:26.352Z","kind":"issue","type":"discovery_verification_failed","summary":"fail; terminal_status, no_unresolved_blocker","blocker":"USER_INPUT_REQUIRED"}

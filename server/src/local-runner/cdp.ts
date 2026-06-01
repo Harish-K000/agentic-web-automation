@@ -121,6 +121,13 @@ export async function createOrAttachTarget(debugPort: number, url?: string): Pro
   const targets = await preflightChrome(debugPort);
 
   if (url) {
+    // Reuse an existing tab that's already loaded on the target URL instead of
+    // opening a new one that starts at about:blank (causing evidence gathering
+    // to see an empty page before the real content loads).
+    const existing = targets.find(
+      (t) => t.type === "page" && t.webSocketDebuggerUrl && t.url === url
+    );
+    if (existing) return existing;
     return await createNewTab(debugPort, url);
   }
 

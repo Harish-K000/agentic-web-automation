@@ -73,7 +73,9 @@ export type BlockerErrorCode =
   | "AMBIGUOUS_CHOICE"
   // Widget engine codes
   | "UNKNOWN_WIDGET_PATTERN"
-  | "HIERARCHICAL_NAV_FAILED";
+  | "HIERARCHICAL_NAV_FAILED"
+  // Autopilot navigator codes
+  | "NAVIGATOR_STUCK";
 
 export interface BlockerInfo {
   errorCode: BlockerErrorCode;

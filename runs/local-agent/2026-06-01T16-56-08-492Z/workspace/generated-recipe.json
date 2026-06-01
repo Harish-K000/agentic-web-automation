@@ -1,0 +1,115 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyNowButton",
+      "searchText": "Apply|Apply Now"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.email"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "credentials.password"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "signInButton",
+      "searchText": "Sign In|Login"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyManuallyOption",
+      "searchText": "Apply Manually"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.firstName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.lastName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.email"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.phone"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.employment[0].company"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.employment[0].title"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.employment[0].startDate"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.employment[0].endDate"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degrees[0].institution"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degrees[0].degree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degrees[0].major"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degrees[0].graduationDate"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "skills.technical"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.status"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.veteranStatus"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.raceEthnicity"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.gender"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.disabilityStatus"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "saveAndContinue",
+      "searchText": "Save and Continue|Next"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780332986298
+}

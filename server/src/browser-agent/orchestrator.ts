@@ -34,6 +34,7 @@ import type {
   BlockerInfo,
   FieldNode,
   ExecuteToolFn,
+  EmailVerifier,
 } from "./types.js";
 import { buildActiveSnapshot } from "./perception/active-snapshot.js";
 import { dismissOverlay } from "./perception/overlay-detector.js";
@@ -151,63 +152,17 @@ export async function runOrchestrator(
       const guard = loopGuard.check(layerKey, action);
       if (guard) return blockedResult(guard, step);
 
-      if (!emailVerifier) {
-        return blockedResult(
-          {
-            errorCode: "EMAIL_CREDENTIALS_REQUIRED",
-            message:
-              "This step needs an emailed code/link, but no email verifier is configured. " +
-              "Run with Gmail IMAP credentials (GMAIL_IMAP_USER / GMAIL_IMAP_APP_PASSWORD).",
-          },
-          step
-        );
-      }
-
       onStep?.({ step, type: "action", action });
-      const verification = await emailVerifier({
-        sessionStart,
-        company: extractHint(task, "company") || hostnameLabel(layer.url),
-        jobTitle: extractHint(task, "job") || extractHint(task, "title"),
-        platform: layer.platform,
-        applicationUrl: layer.url,
-      });
-
-      if (verification.status === "blocked" || (!verification.code && !verification.link)) {
-        loopGuard.record(layerKey, action, false, verification.blocker?.errorCode);
+      const ev = await consumeEmailVerification(layer, executeTool, emailVerifier, { task, sessionStart });
+      if (ev.status === "blocked") {
+        loopGuard.record(layerKey, action, false, ev.blocker?.errorCode);
         return blockedResult(
-          verification.blocker ?? { errorCode: "EMAIL_NOT_FOUND", message: "No verification email found." },
+          ev.blocker ?? { errorCode: "EMAIL_NOT_FOUND", message: "No verification email found." },
           step
         );
       }
-
-      // Magic link → navigate (only when confidence was high enough to select).
-      if (verification.kind === "link" && verification.link) {
-        await executeTool("navigate", { url: verification.link, confirm_cross_domain: true });
-        loopGuard.record(layerKey, action, true);
-        await sleep(1200);
-        continue;
-      }
-
-      // OTP code → fill the focused/code input via Playwright actionability.
-      if (verification.code) {
-        const codeField = findCodeField(layer);
-        if (codeField) {
-          const fill = await (layer.platform === "workday"
-            ? workday.fillTextField(executeTool, codeField.ref, verification.code)
-            : generic.fillTextField(executeTool, codeField.ref, verification.code));
-          loopGuard.record(layerKey, action, fill.ok, fill.blocker?.errorCode);
-          await sleep(400);
-          continue;
-        }
-        // No obvious field — surface for the caller.
-        return blockedResult(
-          {
-            errorCode: "USER_INPUT_REQUIRED",
-            message: `Got a verification code from email but found no code input on the page.`,
-          },
-          step
-        );
-      }
+      loopGuard.record(layerKey, action, true);
+      continue;
     }
 
     // ── Form filling ──────────────────────────────────────────────────────────
@@ -596,7 +551,7 @@ async function handleOverlay(
 // Auth gate
 // ---------------------------------------------------------------------------
 
-function isAuthGate(layer: ActiveLayer): boolean {
+export function isAuthGate(layer: ActiveLayer): boolean {
   return (
     /sign in|create account/i.test(layer.title) ||
     layer.buttons.some((b) => /sign in with email|create account/i.test(b.label))
@@ -697,6 +652,82 @@ export function findCodeField(layer: ActiveLayer): FieldNode | undefined {
   );
 }
 
+export interface EmailVerificationOutcome {
+  /** "advanced" = navigated a magic link; "filled" = entered an OTP code; "blocked" = could not proceed. */
+  status: "advanced" | "filled" | "blocked";
+  blocker?: BlockerInfo;
+}
+
+/**
+ * Consume one email-verification step: call the injected Gmail verifier, then
+ * either navigate the magic link or fill the OTP code into the page. Shared by
+ * the orchestrator loop AND the autopilot auth-flow so behavior never drifts.
+ *
+ * Pure of loop/guard concerns — the caller owns retry/guard bookkeeping.
+ */
+export async function consumeEmailVerification(
+  layer: ActiveLayer,
+  executeTool: ExecuteToolFn,
+  emailVerifier: EmailVerifier | undefined,
+  hints: { task?: string; sessionStart: Date }
+): Promise<EmailVerificationOutcome> {
+  if (!emailVerifier) {
+    return {
+      status: "blocked",
+      blocker: {
+        errorCode: "EMAIL_CREDENTIALS_REQUIRED",
+        message:
+          "This step needs an emailed code/link, but no email verifier is configured. " +
+          "Run with Gmail IMAP credentials (GMAIL_IMAP_USER / GMAIL_IMAP_APP_PASSWORD).",
+      },
+    };
+  }
+
+  const task = hints.task ?? "";
+  const verification = await emailVerifier({
+    sessionStart: hints.sessionStart,
+    company: extractHint(task, "company") || hostnameLabel(layer.url),
+    jobTitle: extractHint(task, "job") || extractHint(task, "title"),
+    platform: layer.platform,
+    applicationUrl: layer.url,
+  });
+
+  if (verification.status === "blocked" || (!verification.code && !verification.link)) {
+    return {
+      status: "blocked",
+      blocker: verification.blocker ?? { errorCode: "EMAIL_NOT_FOUND", message: "No verification email found." },
+    };
+  }
+
+  // Magic link → navigate (only when confidence was high enough to select).
+  if (verification.kind === "link" && verification.link) {
+    await executeTool("navigate", { url: verification.link, confirm_cross_domain: true });
+    await sleep(1200);
+    return { status: "advanced" };
+  }
+
+  // OTP code → fill the code input via the platform adapter.
+  if (verification.code) {
+    const codeField = findCodeField(layer);
+    if (codeField) {
+      const fill = await (layer.platform === "workday"
+        ? workday.fillTextField(executeTool, codeField.ref, verification.code)
+        : generic.fillTextField(executeTool, codeField.ref, verification.code));
+      await sleep(400);
+      return { status: "filled", blocker: fill.ok ? undefined : fill.blocker };
+    }
+    return {
+      status: "blocked",
+      blocker: {
+        errorCode: "USER_INPUT_REQUIRED",
+        message: "Got a verification code from email but found no code input on the page.",
+      },
+    };
+  }
+
+  return { status: "blocked", blocker: { errorCode: "EMAIL_NOT_FOUND", message: "No verification email found." } };
+}
+
 /** Best-effort hostname label, e.g. "nvidia" from nvidia.wd5.myworkdayjobs.com. */
 export function hostnameLabel(url: string): string | undefined {
   try {
@@ -714,7 +745,7 @@ export function extractHint(task: string, key: string): string | undefined {
   return m ? m[1].trim() : undefined;
 }
 
-function isApplicationComplete(layer: ActiveLayer): boolean {
+export function isApplicationComplete(layer: ActiveLayer): boolean {
   return /application (submitted|received|complete)|thank you for applying|successfully submitted/i.test(
     `${layer.title} ${layer.stepTitle ?? ""} ${layer.rawDom?.slice(0, 500) ?? ""}`
   );

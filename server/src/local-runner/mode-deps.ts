@@ -28,7 +28,17 @@ import { makeExploreRunner } from "./explore-runner.js";
 import { resolveRouting } from "./model-router.js";
 import { safetyPolicySummary } from "./safety-policy.js";
 import { executeRecipe as runRecipeActions, detectAdvance } from "./recipe-executor.js";
+import { runNavigator, type NavigatorDeps } from "./navigator/navigator.js";
+import { classifyPage } from "./navigator/page-classifier.js";
+import { takeNavStep } from "./navigator/step-brain.js";
+import { handleSignIn, handleSignUp, type AuthFlowDeps } from "./navigator/auth-flow.js";
+import { captchaGate } from "./navigator/captcha-gate.js";
+import { PasswordStore } from "./navigator/password-store.js";
+import { resolveAggregatorType, ingest as ingestAggregator, pickEntry } from "./aggregators/index.js";
+import { callLLM } from "../llm/client.js";
+import { join } from "path";
 import { isFilled } from "../browser-agent/orchestrator.js";
+import { startApplication as workdayStartApplication } from "../browser-agent/adapters/workday.js";
 import { generateSetOfMarks } from "./som-overlay.js";
 import {
   attemptSomRepair,
@@ -67,6 +77,8 @@ export interface BuildModeDepsParams {
   /** Final-run artifact folder (final_runs/run_NNN). Optional. */
   finalRun?: FinalRun;
   screenshotSink?: (base64: string) => Promise<void> | void;
+  /** Stealth mode (CDP engine): skip Runtime.enable + human-like mouse/timing. */
+  stealth?: boolean;
 }
 
 export interface BuiltModeDeps {
@@ -94,6 +106,7 @@ export async function buildModeDeps(params: BuildModeDepsParams): Promise<BuiltM
     screenshotSink: params.screenshotSink,
     selectionLogPath: params.workspace.selectionLogPath,
     onWidgetEvent: (event) => void params.workspace.appendIssue(event),
+    stealth: params.stealth,
   });
 
   const snapshot = async (): Promise<ActiveLayer> => {
@@ -374,6 +387,94 @@ export async function buildModeDeps(params: BuildModeDepsParams): Promise<BuiltM
     return params.recipeStore.getVerifiedRecipe(platform, flow, fp);
   };
 
+  // ── Autopilot navigator (top-level autonomous journey) ─────────────────────
+  // Hybrid perception: a JPEG screenshot for the vision-fallback classifier.
+  const navScreenshot = async (): Promise<string | undefined> => {
+    try {
+      const r = await handle.executeTool("computer", { action: "screenshot" });
+      return r.screenshot?.data;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const classify = (layer: ActiveLayer) =>
+    classifyPage(layer, {
+      callLLM: callLLM as unknown as Parameters<typeof classifyPage>[1]["callLLM"],
+      visionModel: routing.navigatorVisionModel,
+      screenshot: navScreenshot,
+      onPayload: (e) => void params.workspace.appendPayload(e),
+    });
+
+  const passwordStore = new PasswordStore(join(process.cwd(), ".local-agent", "credentials"));
+  const authSessionStart = new Date();
+  const authDeps: AuthFlowDeps = {
+    executeTool: handle.executeTool,
+    profile: params.profile,
+    snapshot,
+    emailVerifier: params.emailVerifier,
+    passwordStore,
+    task: params.task,
+    sessionStart: authSessionStart,
+    onPayload: (e) => void params.workspace.appendPayload(e),
+  };
+
+  const autopilot = (): ReturnType<NonNullable<ModeDeps["autopilot"]>> => {
+    const navDeps: NavigatorDeps = {
+      task: params.task,
+      profile: params.profile,
+      snapshot,
+      classify,
+      loadTrustedRecipe,
+      runRecipe: recipeRunner,
+      runActorForForm: runOrchestrator,
+      discover: discoveryRunner,
+      startApplication: async (layer) => {
+        // Deterministic listing→form entry. Workday has a dedicated flow
+        // (navigate /apply + click "Apply Manually"); other ATSs let discover
+        // emit the apply click.
+        if (detectPlatform(layer.url, layer.rawDom ?? "") === "workday") {
+          const r = await workdayStartApplication(handle.executeTool, layer.url);
+          return { ok: r.ok, blocker: r.blocker };
+        }
+        return { ok: true };
+      },
+      handleSignIn: (layer) => handleSignIn(layer, authDeps),
+      handleSignUp: (layer) => handleSignUp(layer, authDeps),
+      followAggregator: async (layer) => {
+        const type = resolveAggregatorType(layer.url);
+        if (!type) {
+          return { ok: false, blocker: { errorCode: "NAVIGATOR_STUCK", message: `Not a recognized aggregator: ${layer.url}` } };
+        }
+        const entries = await ingestAggregator(layer.url, { executeTool: handle.executeTool });
+        const pick = pickEntry(entries, params.task);
+        if (!pick) {
+          return { ok: false, blocker: { errorCode: "NAVIGATOR_STUCK", message: "No applyable job link found on the aggregator page." } };
+        }
+        await params.workspace.appendPayload({ type: "navigator_aggregator_pick", source: pick.source, company: pick.company, role: pick.role, applyUrl: pick.applyUrl });
+        await handle.executeTool("navigate", { url: pick.applyUrl, confirm_cross_domain: true });
+        return { ok: true, navigatedTo: pick.applyUrl };
+      },
+      handleCaptcha: (layer) =>
+        captchaGate(layer, {
+          snapshot,
+          onEvent: (phase, detail) => void params.workspace.appendEvent({ type: "mode_event", ts: new Date().toISOString(), phase, detail }),
+          onLive: (patch) => void params.workspace.updateLive(patch),
+        }),
+      takeStep: (context: string) =>
+        takeNavStep(context, {
+          executeTool: handle.executeTool,
+          model: routing.navigatorModel,
+          profile: params.profile,
+          onPayload: (e) => void params.workspace.appendPayload(e),
+        }),
+      emit: (event) => void params.workspace.appendEvent({ type: "mode_event", ...event }),
+      onPayload: (e) => void params.workspace.appendPayload(e),
+      maxMoves: params.maxSteps && params.maxSteps > 0 ? params.maxSteps : 25,
+    };
+    return runNavigator(navDeps);
+  };
+
   const deps: ModeDeps = {
     loadTrustedRecipe,
     runRecipe: recipeRunner,
@@ -381,6 +482,7 @@ export async function buildModeDeps(params: BuildModeDepsParams): Promise<BuiltM
     repair: repairRunner,
     explore: exploreRunner,
     runOrchestrator,
+    autopilot,
     emit: (event) => void params.workspace.appendEvent({ type: "mode_event", ...event }),
   };
 

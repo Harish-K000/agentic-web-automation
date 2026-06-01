@@ -1,0 +1,15 @@
+{
+  "status": "complete",
+  "toolCalls": 0,
+  "usage": {
+    "inputTokens": 26538,
+    "outputTokens": 1748,
+    "apiCalls": 5
+  },
+  "step": 5,
+  "model": "qwen.qwen3-next-80b-a3b",
+  "phase": "complete",
+  "message": "run finished",
+  "elapsedMs": 37608,
+  "updatedAt": "2026-06-01T17:07:01.139Z"
+}

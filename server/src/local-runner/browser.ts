@@ -1,5 +1,6 @@
 import { CdpSession } from "./cdp.js";
 import type { ToolResult } from "../agent/loop.js";
+import { humanDelay, moveMouseTo } from "./stealth.js";
 
 const READ_PAGE_SCRIPT = String.raw`(() => {
   window.__hanziLocalRefs = window.__hanziLocalRefs || new Map();
@@ -50,12 +51,34 @@ const READ_PAGE_SCRIPT = String.raw`(() => {
   return { url: location.href, title: document.title, bodyText, elements: out.slice(0, 350) };
 })()`;
 
+export interface LocalBrowserOptions {
+  /**
+   * Stealth mode: skip the detectable `Runtime.enable` CDP call (Runtime.evaluate
+   * works without it) and add human-like mouse movement + delays before clicks.
+   */
+  stealth?: boolean;
+}
+
 export class LocalBrowser {
-  constructor(private cdp: CdpSession, private screenshotSink?: (base64: string) => Promise<void> | void) {}
+  private stealth: boolean;
+
+  constructor(
+    private cdp: CdpSession,
+    private screenshotSink?: (base64: string) => Promise<void> | void,
+    opts: LocalBrowserOptions = {}
+  ) {
+    this.stealth = opts.stealth ?? false;
+  }
 
   async init(): Promise<void> {
     await this.cdp.send("Page.enable");
-    await this.cdp.send("Runtime.enable");
+    // Stealth: do NOT call Runtime.enable. It emits Runtime.consoleAPICalled /
+    // executionContextCreated events that anti-bot systems use to detect CDP
+    // automation. Runtime.evaluate (the only Runtime method we use) works
+    // without it, so skipping it removes the leak with zero functional loss.
+    if (!this.stealth) {
+      await this.cdp.send("Runtime.enable");
+    }
   }
 
   async executeTool(toolName: string, input: Record<string, any>): Promise<ToolResult> {
@@ -184,6 +207,12 @@ export class LocalBrowser {
     }
     if ((action === "left_click" || action === "double_click") && Array.isArray(input.coordinate)) {
       const [x, y] = input.coordinate;
+      // Stealth: glide the pointer to the target along a jittered path + a short
+      // human-like pause before pressing, so the click isn't an instant teleport.
+      if (this.stealth) {
+        await moveMouseTo(this.cdp, x, y);
+        await humanDelay();
+      }
       await this.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
       await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
       return { success: true, output: `Clicked at ${x},${y}` };

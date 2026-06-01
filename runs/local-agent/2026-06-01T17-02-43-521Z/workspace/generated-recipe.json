@@ -1,0 +1,121 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.email"
+    },
+    {
+      "type": "FillField",
+      "value": "Akash@2001",
+      "searchText": "Password"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Sign In"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply Manually"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume",
+      "searchText": "Upload Resume"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.name",
+      "searchText": "Full Name"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.phone",
+      "searchText": "Phone Number"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.employer",
+      "searchText": "Employer"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.jobTitle",
+      "searchText": "Job Title"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.startDate",
+      "searchText": "Start Date"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.endDate",
+      "searchText": "End Date"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.institution",
+      "searchText": "School Name"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degree",
+      "searchText": "Degree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.fieldOfStudy",
+      "searchText": "Field of Study"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.graduationDate",
+      "searchText": "Graduation Date"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.workAuthorization",
+      "searchText": "Are you authorized to work in the United States?"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.sponsorship",
+      "searchText": "Are you willing to now or in the future require sponsorship for employment visa status?"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.gender",
+      "searchText": "Gender"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.raceEthnicity",
+      "searchText": "Race/Ethnicity"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.veteranStatus",
+      "searchText": "Veteran Status"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.disabilityStatus",
+      "searchText": "Disability Status"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Next"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780333394743
+}

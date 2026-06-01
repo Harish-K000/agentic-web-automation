@@ -1,0 +1,42 @@
+{
+  "startTime": "2026-06-01T17:24:21.596Z",
+  "endTime": "2026-06-01T17:24:50.519Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Required recipe field \"personal.email\" is not present on the page.",
+      "field": "personal.email"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T17:24:21.640Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T17:24:21.640Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T17:24:21.649Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T17:24:50.501Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

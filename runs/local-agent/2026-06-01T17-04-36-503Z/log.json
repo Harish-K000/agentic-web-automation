@@ -1,0 +1,26 @@
+{
+  "task": "You are on the Guardian Life job listing page for Lead Software Engineer. Click the Apply button, sign in with email akashsureshkumar.dev@gmail.com and password Akash@2001 if prompted, choose Apply Manually if given options, then fill all form fields page by page: first name Akash, last name Sureshkumar, email akashsureshkumar.dev@gmail.com, phone (716)709-0514, upload resume from profile/resume.pdf, work history, education, authorization Yes/No OPT, diversity fields. Navigate through each wizard page. Stop before the final Submit.",
+  "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+  "startTime": "2026-06-01T17:04:36.504Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T17:04:39.720Z",
+  "analysis": {
+    "metrics": {
+      "engine": "cdp",
+      "finalStatus": "blocked",
+      "stepCount": 1,
+      "loopGuardTriggers": 0,
+      "overlayBlocks": 0,
+      "virtualListScans": 0,
+      "emailVerificationUsed": false,
+      "blockerCode": "USER_INPUT_REQUIRED"
+    },
+    "toolCalls": 4
+  }
+}

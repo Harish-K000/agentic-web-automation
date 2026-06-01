@@ -1,0 +1,99 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyManually",
+      "searchText": "Apply"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "loginEmail"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "loginPassword"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyManually",
+      "searchText": "Sign In"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyManually",
+      "searchText": "Apply Manually"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "firstName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "lastName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "phone"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "coverLetter"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "currentEmployer"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "currentTitle"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "educationInstitution"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "educationDegree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "skills"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "workAuthorization"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "veteranStatus"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "disabilityStatus"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "gender"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "ethnicity"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "fieldIntent": "applyManually",
+      "searchText": "Save and Continue"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780333932280
+}

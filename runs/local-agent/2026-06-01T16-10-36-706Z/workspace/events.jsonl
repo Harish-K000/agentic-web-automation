@@ -1,0 +1,5 @@
+{"ts":"2026-06-01T16:10:36.889Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T16:10:36.888Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T16:10:36.905Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-06-01T16:10:37.282Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"DISCOVERY_FAILED"}}
+{"ts":"2026-06-01T16:10:37.284Z","kind":"issue","type":"discovery_brain_error","message":"404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: qwen.qwen3-next-80b-a3b\"},\"request_id\":\"req_011CbcqDGwznRtppNZvQYNEa\"}"}

@@ -60,6 +60,10 @@ export async function executeRecipe(recipe, ctx) {
     let filled = 0;
     const skippedRequiredActions = [];
     let advancedAfterPrimaryAction = false;
+    // When true, skip FillField/SelectOption steps until the next nav click because
+    // the last nav click landed on a non-auth page (user is already signed in and
+    // the auth-flow pages were bypassed).
+    let skipUntilNextNav = false;
     for (const action of recipe.actions) {
         step++;
         if (ctx.signal?.aborted) {
@@ -81,6 +85,46 @@ export async function executeRecipe(recipe, ctx) {
         }
         // ── Primary action (advance vs final submit) ──────────────────────────
         if (action.type === "ClickPrimaryAction" || action.type === "SubmitStep") {
+            // Navigation click: recipe specifies a searchText that doesn't match the
+            // standard wizard button (Save and Continue / Next / Submit). Used for
+            // pre-form navigation like "Apply", "Sign In", "Apply Manually", etc.
+            const isNavClick = action.searchText &&
+                !/save.and.continue|next|submit/i.test(action.searchText) &&
+                (!layer.submitButton ||
+                    !action.searchText.split("|").some((alt) => layer.submitButton.label.toLowerCase().includes(alt.trim().toLowerCase())));
+            if (isNavClick) {
+                // Entering a new nav step — reset the skip-until-next-nav flag first
+                // so the following fields (on the new page) are evaluated fresh.
+                skipUntilNextNav = false;
+                const before = summarizeLayer(layer);
+                const nav = await clickNavButton(action.searchText, layer, ctx);
+                ctx.onPayload?.({ type: "recipe_nav_action", step, ok: nav.ok, advanced: nav.advanced, searchText: action.searchText });
+                if (!nav.ok) {
+                    const failObj = {
+                        fieldLabel: action.searchText,
+                        blocker: nav.blocker ?? { errorCode: "USER_INPUT_REQUIRED", message: `Navigation button "${action.searchText}" not found.` },
+                        step, beforeSnapshot: before, afterSnapshot: before,
+                    };
+                    return failure(step, failObj, metrics());
+                }
+                if (nav.advanced === true) {
+                    advancedAfterPrimaryAction = true;
+                    await sleep(SETTLE_MS);
+                    layer = await ctx.snapshot();
+                    // Detect whether the new page is an auth/sign-in page (has a password
+                    // field). If it's NOT an auth page, the recipe's subsequent auth steps
+                    // (fill email, fill password, click Sign In) should be skipped.
+                    const hasPasswordField = layer.fields.some((f) => /password/i.test(f.label ?? "") || f.type === "password");
+                    if (!hasPasswordField && /^apply$/i.test(action.searchText ?? "")) {
+                        skipUntilNextNav = true;
+                    }
+                }
+                else {
+                    await sleep(SETTLE_MS);
+                    layer = await ctx.snapshot();
+                }
+                continue;
+            }
             const kind = classifyPrimaryAction(layer.submitButton?.label);
             if ((kind === "final_submit" || action.type === "SubmitStep") && !ctx.allowFinalSubmit) {
                 const summary = `${filled} field(s) filled on "${layer.stepTitle ?? layer.title}"`;
@@ -112,6 +156,21 @@ export async function executeRecipe(recipe, ctx) {
                 advancedAfterPrimaryAction = true;
             await sleep(SETTLE_MS);
             layer = await ctx.snapshot();
+            // Auto-handle "How would you like to apply?" overlay that appears after
+            // clicking the Apply button on Workday job listing pages. Click "Apply
+            // Manually" automatically so the recipe can proceed to fill the form.
+            const applyManuallyBtn = layer.buttons.find((b) => /apply manually/i.test(b.label));
+            if (applyManuallyBtn) {
+                await ctx.executeTool("computer", { action: "left_click", ref: applyManuallyBtn.ref });
+                ctx.onPayload?.({ type: "recipe_auto_apply_manually", step });
+                skipUntilNextNav = false; // entering a new page — re-enable field processing
+                await sleep(2000);
+                layer = await ctx.snapshot();
+                // If no password field on the new page, auth fields can be skipped
+                const hasPassword = layer.fields.some((f) => /password/i.test(f.label ?? "") || f.type === "password");
+                if (!hasPassword)
+                    skipUntilNextNav = true;
+            }
             continue;
         }
         // ── Email verification (autonomous when a verifier is configured) ──────
@@ -195,10 +254,26 @@ export async function executeRecipe(recipe, ctx) {
             continue;
         }
         // ── Field action: resolve target field at runtime by intent ───────────
+        // If we just clicked "Apply" and landed on a non-auth page (no password
+        // field), skip all fields until the next nav click — these are auth-flow
+        // steps the user bypassed because they are already signed in.
+        if (skipUntilNextNav) {
+            skippedOptional(ctx, step, action, "auth_flow_bypassed_already_signed_in");
+            continue;
+        }
         const field = findFieldForAction(layer, action);
         if (!field) {
             if (action.optional) {
                 skippedOptional(ctx, step, action, "field_not_present");
+                continue;
+            }
+            // Auth/credential fields (loginEmail, loginPassword, credentials.*) are
+            // auto-skipped when absent — the user may already be signed in, so the
+            // sign-in page was never shown. Treating them as hard failures would block
+            // otherwise-valid runs where authentication is pre-established.
+            const isAuthField = /^(login|credentials?)\b/i.test(action.fieldIntent ?? "");
+            if (isAuthField) {
+                skippedOptional(ctx, step, action, "auth_field_not_present_already_signed_in");
                 continue;
             }
             // A required recipe action whose field is absent is a STRUCTURED FAILURE.
@@ -345,6 +420,70 @@ function missingFileMessage(intent) {
 }
 function skippedOptional(ctx, step, action, reason) {
     ctx.onEvent?.({ type: "recipe_field_skipped", step, fieldIntent: action.fieldIntent, reason, optional: true });
+}
+/**
+ * Click an arbitrary navigation button by text label (e.g. "Apply", "Sign In").
+ * Used for pre-form navigation steps where no standard wizard submitButton exists.
+ * Tries layer.buttons first, then falls back to a JS click by visible text.
+ */
+async function clickNavButton(searchText, layer, ctx) {
+    const alts = searchText.split("|").map((s) => s.trim().toLowerCase());
+    // 1. Find in the current layer's button list
+    const btn = layer.buttons.find((b) => alts.some((alt) => b.label.toLowerCase().includes(alt)));
+    if (btn) {
+        const r = await ctx.executeTool("computer", { action: "left_click", ref: btn.ref });
+        if (!r.success) {
+            return { ok: false, advanced: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: `Click failed for "${searchText}".` } };
+        }
+        await sleep(1800);
+        const after = await ctx.snapshot();
+        const advanced = after.url !== layer.url || after.fingerprint !== layer.fingerprint;
+        return { ok: true, advanced, advanceEvidence: advanced ? `page changed after clicking "${btn.label}"` : undefined };
+    }
+    // 2. CDP coordinate click — scroll element into view, get viewport coords,
+    // then dispatch a real mouse event (triggers React/Angular event listeners).
+    const coordResult = await ctx.executeTool("javascript_tool", {
+        code: `(function() {
+      const alts = ${JSON.stringify(alts)};
+      const sel = 'button, a, [role="button"], [type="submit"], input[type="submit"]';
+      const els = document.querySelectorAll(sel);
+      for (const el of els) {
+        const txt = (el.textContent || el.value || el.getAttribute('aria-label') || '').trim().toLowerCase();
+        if (alts.some(a => txt.includes(a))) {
+          el.scrollIntoView({ behavior: 'instant', block: 'center', inline: 'center' });
+          const r = el.getBoundingClientRect();
+          if (r.width === 0 && r.height === 0) continue;
+          return JSON.stringify({ x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), label: el.textContent.trim().slice(0, 80) });
+        }
+      }
+      return 'not_found';
+    })()`,
+    });
+    const coordStr = String(coordResult.output ?? "");
+    if (coordResult.success && !coordStr.startsWith("not_found")) {
+        let coords;
+        try {
+            coords = JSON.parse(coordStr);
+            await ctx.executeTool("computer", { action: "left_click", coordinate: [coords.x, coords.y] });
+            await sleep(2200);
+            const after = await ctx.snapshot();
+            const advanced = after.url !== layer.url || after.fingerprint !== layer.fingerprint;
+            if (advanced)
+                return { ok: true, advanced: true, advanceEvidence: `page changed after clicking "${coords.label}"` };
+        }
+        catch { /* fall through to navigate fallback */ }
+    }
+    // 3. Navigate fallback — for "Apply" on Workday, try appending /apply to the
+    // current URL. This bypasses React click-handler issues entirely.
+    if (alts.some((a) => /^apply$/.test(a))) {
+        const applyUrl = layer.url.replace(/[?#].*$/, "") + "/apply";
+        await ctx.executeTool("navigate", { url: applyUrl });
+        await sleep(3000);
+        const after = await ctx.snapshot();
+        const advanced = after.url !== layer.url || after.fingerprint !== layer.fingerprint;
+        return { ok: true, advanced, advanceEvidence: advanced ? `navigated to ${applyUrl}` : "navigated but page unchanged" };
+    }
+    return { ok: false, advanced: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: `Navigation button "${searchText}" not found on page.` } };
 }
 /**
  * Real primary-action click (Save and Continue / Next) + SNAPSHOT-BASED advance
@@ -574,7 +713,13 @@ function findFieldForAction(layer, action) {
     if (!action.fieldIntent)
         return undefined;
     const want = action.fieldIntent.toLowerCase();
-    return layer.fields.find((f) => classifyFieldIntent(f.label).toLowerCase() === want);
+    // Also try the bare leaf (e.g. "personal.email" → "email", "personal.firstName" → "firstname")
+    // because classifyFieldIntent returns the leaf name, not the namespaced version.
+    const leaf = want.split(".").pop() ?? want;
+    return layer.fields.find((f) => {
+        const classified = classifyFieldIntent(f.label).toLowerCase();
+        return classified === want || classified === leaf;
+    });
 }
 /** Redacted snapshot summary for repair evidence — labels/types only, no values. */
 function summarizeLayer(layer) {

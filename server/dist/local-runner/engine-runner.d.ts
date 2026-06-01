@@ -14,6 +14,7 @@
  * Also provides `compareEngines()` for a concise side-by-side run (no secrets
  * in the output).
  */
+import { CdpSession } from "./cdp.js";
 import { WidgetSchemaStore } from "./widget-schema-store.js";
 import { NegativeMemory } from "./negative-memory.js";
 import type { ExecuteToolFn, EmailVerifier, StepEvent, ActiveLayer, WidgetResolver } from "../browser-agent/types.js";
@@ -33,6 +34,8 @@ export interface CreateEngineOptions {
     selectionLogPath?: string;
     /** Sink for explicit widget events (e.g. NO_NETWORK_CANDIDATES). */
     onWidgetEvent?: (event: Record<string, any>) => void;
+    /** Stealth mode (CDP engine): skip Runtime.enable + human-like mouse/timing. */
+    stealth?: boolean;
 }
 /** Construct an engine bound to a live Chrome (remote-debugging) instance. */
 export declare function createEngine(engine: EngineName, opts: CreateEngineOptions): Promise<EngineHandle & {
@@ -42,6 +45,8 @@ export declare function createEngine(engine: EngineName, opts: CreateEngineOptio
     negativeMemory?: NegativeMemory;
     /** Live Playwright Page — only present for the Playwright engine (SoM repair). */
     page?: import("playwright-core").Page;
+    /** Raw CDP session — only present for the CDP engine (stealth / screenshots). */
+    cdp?: CdpSession;
 }>;
 export interface RunMetrics {
     engine: EngineName;

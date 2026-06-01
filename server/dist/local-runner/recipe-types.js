@@ -12,7 +12,7 @@
  * The underlying Recipe / RecipeStore live in browser-agent (types.ts /
  * recipes/store.ts) and are reused, not duplicated.
  */
-export const ALL_MODES = ["auto", "discover", "recipe", "repair", "orchestrator", "explore"];
+export const ALL_MODES = ["auto", "discover", "recipe", "repair", "orchestrator", "explore", "autopilot"];
 /** Parse a --mode value, defaulting to "auto" for missing/invalid input. */
 export function parseMode(raw) {
     const v = (raw ?? "").trim().toLowerCase();

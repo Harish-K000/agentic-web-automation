@@ -1,0 +1,35 @@
+{
+  "startTime": "2026-06-01T20:15:37.269Z",
+  "endTime": "2026-06-01T20:15:46.662Z",
+  "status": "complete",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "autopilot",
+    "events": [
+      {
+        "ts": "2026-06-01T20:15:37.315Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "autopilot"
+        }
+      },
+      {
+        "ts": "2026-06-01T20:15:37.315Z",
+        "phase": "autopilot:start"
+      },
+      {
+        "ts": "2026-06-01T20:15:46.654Z",
+        "phase": "autopilot:done",
+        "detail": {
+          "status": "complete",
+          "movesUsed": 1,
+          "visited": 1
+        }
+      }
+    ]
+  }
+}

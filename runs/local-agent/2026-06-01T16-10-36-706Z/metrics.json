@@ -1,0 +1,41 @@
+{
+  "startTime": "2026-06-01T16:10:36.707Z",
+  "endTime": "2026-06-01T16:10:37.290Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "DISCOVERY_FAILED",
+      "message": "Developer brain failed: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: qwen.qwen3-next-80b-a3b\"},\"request_id\":\"req_011CbcqDGwznRtppNZvQYNEa\"}"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T16:10:36.888Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T16:10:36.889Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T16:10:36.905Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T16:10:37.282Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "DISCOVERY_FAILED"
+        }
+      }
+    ]
+  }
+}

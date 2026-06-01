@@ -15,7 +15,7 @@
 import type { Recipe } from "../browser-agent/types.js";
 import type { BlockerInfo } from "../browser-agent/types.js";
 import type { TaskOutcome } from "../browser-agent/runtime.js";
-export type RunMode = "auto" | "discover" | "recipe" | "repair" | "orchestrator" | "explore";
+export type RunMode = "auto" | "discover" | "recipe" | "repair" | "orchestrator" | "explore" | "autopilot";
 export declare const ALL_MODES: RunMode[];
 /** Parse a --mode value, defaulting to "auto" for missing/invalid input. */
 export declare function parseMode(raw: string | undefined): RunMode;
@@ -198,6 +198,17 @@ export interface RepairResult {
     blocker?: BlockerInfo;
     explanation?: string;
 }
+/**
+ * Result of the autopilot navigator — a multi-page journey planner that
+ * classifies each page and delegates to the recipe/orchestrator Actor,
+ * auth-flow, aggregators, or a bounded reasoning step.
+ */
+export interface NavigatorResult {
+    status: "complete" | "blocked" | "max_moves" | "error";
+    blocker?: BlockerInfo;
+    movesUsed: number;
+    visitedUrls: string[];
+}
 export interface ModeDeps {
     /** Load a TRUSTED recipe for the current page, or null if none. */
     loadTrustedRecipe(): Promise<Recipe | null>;
@@ -216,6 +227,14 @@ export interface ModeDeps {
      * executes model-generated code as the trusted runtime.
      */
     explore?(): Promise<DiscoveryResult>;
+    /**
+     * Top-level autonomous navigator (optional). A Skyvern-style Planner loop
+     * that perceives each page (hybrid DOM + vision), classifies it, and
+     * delegates to the recipe/orchestrator Actor, auth-flow, aggregators, or a
+     * bounded reasoning step — across the full multi-page journey from an
+     * arbitrary URL to a completed application.
+     */
+    autopilot?(): Promise<NavigatorResult>;
     /** Emit an explicit mode-transition event (logged to events.jsonl). */
     emit(event: ModeEvent): void;
 }

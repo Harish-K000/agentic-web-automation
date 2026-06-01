@@ -1,0 +1,39 @@
+{
+  "startTime": "2026-06-01T20:09:40.371Z",
+  "endTime": "2026-06-01T20:09:43.719Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "autopilot",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Save and Continue button not found."
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T20:09:40.432Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "autopilot"
+        }
+      },
+      {
+        "ts": "2026-06-01T20:09:40.432Z",
+        "phase": "autopilot:start"
+      },
+      {
+        "ts": "2026-06-01T20:09:43.715Z",
+        "phase": "autopilot:done",
+        "detail": {
+          "status": "blocked",
+          "movesUsed": 1,
+          "visited": 1
+        }
+      }
+    ]
+  }
+}

@@ -86,12 +86,15 @@ export async function createEngine(engine, opts) {
     }
     console.error(`[local-runner] Attached browser target: ${target.title || "(untitled)"} ${target.url || ""}`);
     const cdp = new CdpSession(target.webSocketDebuggerUrl);
-    const browser = new LocalBrowser(cdp, opts.screenshotSink);
+    const browser = new LocalBrowser(cdp, opts.screenshotSink, { stealth: opts.stealth });
     await browser.init();
+    if (opts.stealth)
+        console.error("[local-runner] Stealth ON (CDP Runtime.enable skipped + human-like mouse/timing)");
     return {
         engine,
         executeTool: (t, i) => browser.executeTool(t, i),
         close: async () => cdp.close(),
+        cdp,
     };
 }
 /** Run one task with one engine, driving the shared BrowserAgentRuntime. */

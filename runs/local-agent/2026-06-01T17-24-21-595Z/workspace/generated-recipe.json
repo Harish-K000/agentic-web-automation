@@ -1,0 +1,91 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.email"
+    },
+    {
+      "type": "FillField",
+      "value": "Akash@2001",
+      "searchText": "Password"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Sign In"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply Manually"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.firstName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.lastName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.phone"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "coverLetter"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.currentEmployer"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.currentTitle"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "education.highestLevel",
+      "searchText": "Bachelor's Degree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.institution"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.degree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.mostRecentTitle"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.status",
+      "searchText": "United States Citizen"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.sponsorship",
+      "searchText": "No"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Save and Continue"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780334688246
+}

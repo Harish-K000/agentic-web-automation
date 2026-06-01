@@ -25,13 +25,15 @@ import { RecipeStore } from "../../browser-agent/recipes/store.js";
 // model routing
 // ---------------------------------------------------------------------------
 describe("model-router roles", () => {
-    it("defaults text roles to Qwen3 Coder Next and vision roles to Qwen3 VL", () => {
+    it("defaults text roles to Qwen3 Next and vision roles to Qwen3 VL", () => {
         const e = {};
-        expect(resolveModelForRole("developerBrain", undefined, e)).toBe("qwen.qwen3-coder-next");
-        expect(resolveModelForRole("router", undefined, e)).toBe("qwen.qwen3-coder-next");
-        expect(resolveModelForRole("discovery", undefined, e)).toBe("qwen.qwen3-coder-next");
+        expect(resolveModelForRole("developerBrain", undefined, e)).toBe("qwen.qwen3-next-80b-a3b");
+        expect(resolveModelForRole("router", undefined, e)).toBe("qwen.qwen3-next-80b-a3b");
+        expect(resolveModelForRole("discovery", undefined, e)).toBe("qwen.qwen3-next-80b-a3b");
+        expect(resolveModelForRole("navigator", undefined, e)).toBe("qwen.qwen3-next-80b-a3b");
         expect(resolveModelForRole("somVision", undefined, e)).toBe("qwen.qwen3-vl-235b-a22b");
         expect(resolveModelForRole("finalVision", undefined, e)).toBe("qwen.qwen3-vl-235b-a22b");
+        expect(resolveModelForRole("navigatorVision", undefined, e)).toBe("qwen.qwen3-vl-235b-a22b");
     });
     it("supportsVisionForModel: VL true, coder false", () => {
         expect(supportsVisionForModel("qwen.qwen3-vl-235b-a22b")).toBe(true);
@@ -62,7 +64,9 @@ describe("model-router roles", () => {
         const r = resolveRouting(undefined, {});
         expect(r.routerModel).toBeTruthy();
         expect(r.finalVisionModel).toBe("qwen.qwen3-vl-235b-a22b");
-        expect(r.somTextModel).toBe("qwen.qwen3-coder-next");
+        expect(r.somTextModel).toBe("qwen.qwen3-next-80b-a3b");
+        expect(r.navigatorModel).toBe("qwen.qwen3-next-80b-a3b");
+        expect(r.navigatorVisionModel).toBe("qwen.qwen3-vl-235b-a22b");
     });
 });
 // ---------------------------------------------------------------------------

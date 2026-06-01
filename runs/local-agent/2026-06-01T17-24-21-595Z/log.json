@@ -1,0 +1,45 @@
+{
+  "task": "Apply for the Lead Software Engineer position at Guardian Life. Navigate the full flow autonomously: click Apply, sign in if needed with email akashsureshkumar.dev@gmail.com and password Akash@2001, choose Apply Manually if prompted, fill all wizard pages using profile data, click Save and Continue on each page. Stop before final Submit.",
+  "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+  "startTime": "2026-06-01T17:24:21.596Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T17:24:50.519Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Required recipe field \"personal.email\" is not present on the page.",
+      "field": "personal.email"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T17:24:21.640Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T17:24:21.640Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T17:24:21.649Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T17:24:50.501Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

@@ -25,10 +25,12 @@ export type ModelRole =
   | "repair"
   | "somText"
   | "somVision"
-  | "finalVision";
+  | "finalVision"
+  | "navigator"
+  | "navigatorVision";
 
 /** Roles that consume image input (vision specialists). */
-const VISION_ROLES = new Set<ModelRole>(["somVision", "finalVision"]);
+const VISION_ROLES = new Set<ModelRole>(["somVision", "finalVision", "navigatorVision"]);
 
 export const ROLE_DEFAULTS: Record<ModelRole, string> = {
   developerBrain: "qwen.qwen3-next-80b-a3b",
@@ -37,9 +39,13 @@ export const ROLE_DEFAULTS: Record<ModelRole, string> = {
   discovery: "qwen.qwen3-next-80b-a3b",
   repair: "qwen.qwen3-next-80b-a3b",
   somText: "qwen.qwen3-next-80b-a3b",
+  // Autopilot navigator: page classification + bounded reasoning (text).
+  navigator: "qwen.qwen3-next-80b-a3b",
   // Visual specialists.
   somVision: "qwen.qwen3-vl-235b-a22b",
   finalVision: "qwen.qwen3-vl-235b-a22b",
+  // Navigator vision fallback (screenshot → page classification).
+  navigatorVision: "qwen.qwen3-vl-235b-a22b",
 };
 
 /** Role-specific env override (developerBrain has no dedicated env — uses TEXT). */
@@ -50,6 +56,8 @@ const ROLE_ENV: Partial<Record<ModelRole, string>> = {
   somText: "LOCAL_RUNNER_SOM_TEXT_MODEL",
   somVision: "LOCAL_RUNNER_SOM_VISION_MODEL",
   finalVision: "LOCAL_RUNNER_FINAL_VISION_MODEL",
+  navigator: "LOCAL_RUNNER_NAVIGATOR_MODEL",
+  navigatorVision: "LOCAL_RUNNER_NAVIGATOR_VISION_MODEL",
 };
 
 type Env = Record<string, string | undefined>;
@@ -107,6 +115,8 @@ export interface ModelRouting {
   somTextModel: string;
   somVisionModel: string;
   finalVisionModel: string;
+  navigatorModel: string;
+  navigatorVisionModel: string;
 }
 
 /** Resolve all role models at once (for startup logging + live.json). */
@@ -119,6 +129,8 @@ export function resolveRouting(cliModel?: string, env: Env = process.env): Model
     somTextModel: resolveModelForRole("somText", cliModel, env),
     somVisionModel: resolveModelForRole("somVision", cliModel, env),
     finalVisionModel: resolveModelForRole("finalVision", cliModel, env),
+    navigatorModel: resolveModelForRole("navigator", cliModel, env),
+    navigatorVisionModel: resolveModelForRole("navigatorVision", cliModel, env),
   };
 }
 
@@ -132,5 +144,7 @@ export function formatRouting(r: ModelRouting): string {
     `  SoM text: ${r.somTextModel}`,
     `  SoM vision: ${r.somVisionModel}`,
     `  final vision: ${r.finalVisionModel}`,
+    `  navigator: ${r.navigatorModel}`,
+    `  navigator vision: ${r.navigatorVisionModel}`,
   ].join("\n");
 }

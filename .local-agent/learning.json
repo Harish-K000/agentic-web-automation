@@ -170,6 +170,90 @@
         "failures": 0,
         "repeatedActions": []
       }
+    },
+    {
+      "at": "2026-06-01T17:05:52.695Z",
+      "runDir": "D:\\Code\\Git\\job_apply\\job-auto-apply\\runs\\local-agent\\2026-06-01T17-05-52-240Z",
+      "status": "error",
+      "task": "You are on the Guardian Life job listing page for Lead Software Engineer. Step 1: Click the Apply button. Step 2: If a sign-in page appears, enter email akashsureshkumar.dev@gmail.com and password Akash@2001 then click Sign In. Step 3: If prompted with Apply Manually vs Autofill, click Apply Manually. Step 4: Fill all form fields across every wizard page using the profile data - name Akash Sureshkumar, email, phone (716)709-0514, upload resume from profile/resume.pdf, work history, education, authorization (Yes/No OPT), diversity fields. Step 5: Click Save and Continue on each page. Step 6: Stop before the final Submit button.",
+      "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+      "analysis": {
+        "toolCounts": {},
+        "readPageCount": 0,
+        "failures": 0,
+        "pagesComplete": 0,
+        "readPageByMode": {
+          "summary": 0,
+          "actions": 0,
+          "errors": 0,
+          "form_summary": 0,
+          "full": 0,
+          "region": 0,
+          "unspecified": 0
+        },
+        "screenshotsCaptured": 0,
+        "screenshotsBlocked": 0,
+        "patternReplayTurns": 0,
+        "patternReplaySuccess": 0,
+        "blockedMalformedComputer": 0,
+        "blockedRepeatedFailure": 0,
+        "blockedFullReadThrottle": 0,
+        "blockedUploadClick": 0,
+        "blockedSubmitClick": 0,
+        "blockedCrossDomainNav": 0,
+        "blockedDisabledClick": 0,
+        "blockedDisabledFormInput": 0,
+        "blockedReadonlyFormInput": 0,
+        "dateAdaptedFills": 0,
+        "formInputRejectedRevert": 0,
+        "staleRefSelfHeals": 0,
+        "estimatedReadPageTokensSavedVsAllFull": 0,
+        "repeatedActions": []
+      }
+    },
+    {
+      "at": "2026-06-01T17:07:01.157Z",
+      "runDir": "D:\\Code\\Git\\job_apply\\job-auto-apply\\runs\\local-agent\\2026-06-01T17-06-23-531Z",
+      "status": "complete",
+      "task": "You are on the Guardian Life job listing page for Lead Software Engineer. Step 1: Click the Apply button. Step 2: If a sign-in page appears, enter email akashsureshkumar.dev@gmail.com and password Akash@2001 then click Sign In. Step 3: If prompted with Apply Manually vs Autofill, click Apply Manually. Step 4: Fill all form fields across every wizard page using the profile data - name Akash Sureshkumar, email, phone (716)709-0514, upload resume from profile/resume.pdf, work history, education, authorization (Yes/No OPT), diversity fields. Step 5: Click Save and Continue on each page. Step 6: Stop before the final Submit button.",
+      "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+      "analysis": {
+        "toolCounts": {
+          "browser_run_task": 1,
+          "browser_continue": 2,
+          "browser_stop": 1
+        },
+        "readPageCount": 0,
+        "failures": 3,
+        "pagesComplete": 0,
+        "readPageByMode": {
+          "summary": 0,
+          "actions": 0,
+          "errors": 0,
+          "form_summary": 0,
+          "full": 0,
+          "region": 0,
+          "unspecified": 0
+        },
+        "screenshotsCaptured": 0,
+        "screenshotsBlocked": 0,
+        "patternReplayTurns": 0,
+        "patternReplaySuccess": 0,
+        "blockedMalformedComputer": 0,
+        "blockedRepeatedFailure": 0,
+        "blockedFullReadThrottle": 0,
+        "blockedUploadClick": 0,
+        "blockedSubmitClick": 0,
+        "blockedCrossDomainNav": 0,
+        "blockedDisabledClick": 0,
+        "blockedDisabledFormInput": 0,
+        "blockedReadonlyFormInput": 0,
+        "dateAdaptedFills": 0,
+        "formInputRejectedRevert": 0,
+        "staleRefSelfHeals": 0,
+        "estimatedReadPageTokensSavedVsAllFull": 0,
+        "repeatedActions": []
+      }
     }
   ],
   "mistakes": [
@@ -202,6 +286,24 @@
       "action": "computer:{\"action\":\"triple_click\",\"coordinate\":[415,571]}",
       "count": 1,
       "sample": "Error: Unsupported computer action: triple_click"
+    },
+    {
+      "at": "2026-06-01T17:07:01.157Z",
+      "action": "browser_run_task:{\"task\":\"Apply to this job using my profile, upload resume and cover letter, and stop before final submit\",\"url\":\"https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Car",
+      "count": 1,
+      "sample": "{\"session_id\":\"agent-mpvgncw0\",\"status\":\"blocked\",\"answer\":\"[USER_INPUT_REQUIRED] Save and Continue button not found.\",\"steps\":1,\"blocker\":{\"errorCode\":\"USER_INPUT_REQUIRED\",\"message\":\"Save and Continue button not found.\"}}"
+    },
+    {
+      "at": "2026-06-01T17:07:01.157Z",
+      "action": "browser_continue:{\"session_id\":\"agent-mpvgncw0\",\"message\":\"Click Continue\"}",
+      "count": 1,
+      "sample": "{\"session_id\":\"agent-mpvgncw0\",\"status\":\"blocked\",\"answer\":\"[USER_INPUT_REQUIRED] Save and Continue button not found.\",\"steps\":1,\"blocker\":{\"errorCode\":\"USER_INPUT_REQUIRED\",\"message\":\"Save and Continue button not found.\"}}"
+    },
+    {
+      "at": "2026-06-01T17:07:01.157Z",
+      "action": "browser_continue:{\"message\":\"Click Next\",\"session_id\":\"agent-mpvgncw0\"}",
+      "count": 1,
+      "sample": "{\"session_id\":\"agent-mpvgncw0\",\"status\":\"blocked\",\"answer\":\"[USER_INPUT_REQUIRED] Save and Continue button not found.\",\"steps\":1,\"blocker\":{\"errorCode\":\"USER_INPUT_REQUIRED\",\"message\":\"Save and Continue button not found.\"}}"
     }
   ]
 }

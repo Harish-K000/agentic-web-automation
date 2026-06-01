@@ -75,6 +75,8 @@ describe("parseMode", () => {
         expect(parseMode(" repair ")).toBe("repair");
         expect(parseMode("orchestrator")).toBe("orchestrator");
         expect(parseMode("auto")).toBe("auto");
+        expect(parseMode("explore")).toBe("explore");
+        expect(parseMode("autopilot")).toBe("autopilot");
     });
 });
 // ---------------------------------------------------------------------------

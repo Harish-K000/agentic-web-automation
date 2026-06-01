@@ -191,6 +191,9 @@ async function main(): Promise<void> {
   const engine = (arg("--engine", "cdp").toLowerCase() as EngineName);
   const compare = has("--compare");
   const mode = parseMode(arg("--mode"));
+  // Stealth defaults ON for autopilot (fully autonomous), OFF otherwise. Override
+  // with explicit --stealth / --no-stealth. Only affects the CDP engine.
+  const stealth = has("--no-stealth") ? false : has("--stealth") ? true : mode === "autopilot";
   const recipesDir = resolve(arg("--recipes", join(process.cwd(), ".local-agent", "recipes")));
   // --legacy-llm-runner opts back into the old LLM agent-loop path. The
   // deterministic BrowserAgentRuntime orchestrator is the default.
@@ -217,16 +220,23 @@ Options:
   --patterns ./patterns      Directory for page pattern files
   --runs-dir ./runs/local-agent
   --learning ./.local-agent/learning.json
-  --mode auto|discover|recipe|repair|explore|orchestrator
+  --mode auto|discover|recipe|repair|explore|orchestrator|autopilot
                              Run mode (default: auto). auto = recipe if a trusted
                              recipe exists, else discover; recipe failure → repair;
                              repair/discover failure → structured blocker.
                              explore = Webwright-style sandboxed scratch discovery
                              for unknown sites (synthesize → replay → save if verified).
+                             autopilot = fully autonomous navigator: reads ANY page
+                             (job listing, aggregator, GitHub repo, ATS form, login/
+                             signup), classifies it, and drives the whole journey to a
+                             completed application, delegating form pages to the Actor.
   --model <id>               Global model fallback. Role-specific env vars override
                              it: LOCAL_RUNNER_ROUTER_MODEL, LOCAL_RUNNER_DISCOVERY_MODEL,
                              LOCAL_RUNNER_REPAIR_MODEL, LOCAL_RUNNER_SOM_TEXT_MODEL,
                              LOCAL_RUNNER_SOM_VISION_MODEL, LOCAL_RUNNER_FINAL_VISION_MODEL.
+  --stealth / --no-stealth   Stealth for the CDP engine: skip the detectable
+                             Runtime.enable CDP call + add human-like mouse/timing.
+                             Defaults ON for --mode autopilot, OFF otherwise.
   --recipes ./.local-agent/recipes   Directory for the recipe store
   --engine cdp|playwright    Orchestrator engine (default: cdp). The model
                              never sees this choice — it is purely internal.
@@ -338,7 +348,7 @@ Amazon Bedrock (provider) — pick ONE auth mode:
       const { deps, close, finalize } = await buildModeDeps({
         engine, task, url, context, profile, debugPort, maxSteps,
         emailVerifier, allowFinalSubmit, model: modelOverride,
-        recipeStore, workspace, finalRun,
+        recipeStore, workspace, finalRun, stealth,
         screenshotSink: (b64) => { void logger.saveScreenshot(b64); void workspace.saveScreenshot(b64); },
       });
 

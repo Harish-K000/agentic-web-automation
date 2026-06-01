@@ -34,6 +34,8 @@ export interface BuildModeDepsParams {
     /** Final-run artifact folder (final_runs/run_NNN). Optional. */
     finalRun?: FinalRun;
     screenshotSink?: (base64: string) => Promise<void> | void;
+    /** Stealth mode (CDP engine): skip Runtime.enable + human-like mouse/timing. */
+    stealth?: boolean;
 }
 export interface BuiltModeDeps {
     deps: ModeDeps;

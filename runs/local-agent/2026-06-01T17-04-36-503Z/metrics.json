@@ -1,0 +1,23 @@
+{
+  "startTime": "2026-06-01T17:04:36.504Z",
+  "endTime": "2026-06-01T17:04:39.720Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "metrics": {
+      "engine": "cdp",
+      "finalStatus": "blocked",
+      "stepCount": 1,
+      "loopGuardTriggers": 0,
+      "overlayBlocks": 0,
+      "virtualListScans": 0,
+      "emailVerificationUsed": false,
+      "blockerCode": "USER_INPUT_REQUIRED"
+    },
+    "toolCalls": 4
+  }
+}

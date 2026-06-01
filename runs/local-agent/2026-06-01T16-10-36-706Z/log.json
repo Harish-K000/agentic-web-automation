@@ -1,0 +1,44 @@
+{
+  "task": "Apply for the Lead Software Engineer position. Fill all required fields using profile data. Navigate through each Workday page. DO NOT submit at the end — stop before the final submit button.",
+  "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+  "startTime": "2026-06-01T16:10:36.707Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T16:10:37.290Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "DISCOVERY_FAILED",
+      "message": "Developer brain failed: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: qwen.qwen3-next-80b-a3b\"},\"request_id\":\"req_011CbcqDGwznRtppNZvQYNEa\"}"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T16:10:36.888Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T16:10:36.889Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T16:10:36.905Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T16:10:37.282Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "DISCOVERY_FAILED"
+        }
+      }
+    ]
+  }
+}

@@ -1,3 +1,4 @@
+import { humanDelay, moveMouseTo } from "./stealth.js";
 const READ_PAGE_SCRIPT = String.raw `(() => {
   window.__hanziLocalRefs = window.__hanziLocalRefs || new Map();
   window.__hanziLocalRefCounter = window.__hanziLocalRefCounter || 1;
@@ -49,13 +50,21 @@ const READ_PAGE_SCRIPT = String.raw `(() => {
 export class LocalBrowser {
     cdp;
     screenshotSink;
-    constructor(cdp, screenshotSink) {
+    stealth;
+    constructor(cdp, screenshotSink, opts = {}) {
         this.cdp = cdp;
         this.screenshotSink = screenshotSink;
+        this.stealth = opts.stealth ?? false;
     }
     async init() {
         await this.cdp.send("Page.enable");
-        await this.cdp.send("Runtime.enable");
+        // Stealth: do NOT call Runtime.enable. It emits Runtime.consoleAPICalled /
+        // executionContextCreated events that anti-bot systems use to detect CDP
+        // automation. Runtime.evaluate (the only Runtime method we use) works
+        // without it, so skipping it removes the leak with zero functional loss.
+        if (!this.stealth) {
+            await this.cdp.send("Runtime.enable");
+        }
     }
     async executeTool(toolName, input) {
         switch (toolName) {
@@ -181,6 +190,12 @@ export class LocalBrowser {
         }
         if ((action === "left_click" || action === "double_click") && Array.isArray(input.coordinate)) {
             const [x, y] = input.coordinate;
+            // Stealth: glide the pointer to the target along a jittered path + a short
+            // human-like pause before pressing, so the click isn't an instant teleport.
+            if (this.stealth) {
+                await moveMouseTo(this.cdp, x, y);
+                await humanDelay();
+            }
             await this.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x, y, button: "left", clickCount: 1 });
             await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x, y, button: "left", clickCount: 1 });
             return { success: true, output: `Clicked at ${x},${y}` };

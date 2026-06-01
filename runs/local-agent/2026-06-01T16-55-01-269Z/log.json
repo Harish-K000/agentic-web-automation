@@ -1,0 +1,45 @@
+{
+  "task": "Apply for the Lead Software Engineer position. Fill all required fields using profile data. Navigate through each Workday page step by step. Stop before the final Submit button.",
+  "url": "https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202",
+  "startTime": "2026-06-01T16:55:01.270Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T16:55:13.099Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Required recipe field \"personal.firstName\" is not present on the page.",
+      "field": "personal.firstName"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T16:55:01.464Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T16:55:01.465Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T16:55:01.501Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T16:55:13.087Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

@@ -44,6 +44,8 @@ export interface CreateEngineOptions {
   selectionLogPath?: string;
   /** Sink for explicit widget events (e.g. NO_NETWORK_CANDIDATES). */
   onWidgetEvent?: (event: Record<string, any>) => void;
+  /** Stealth mode (CDP engine): skip Runtime.enable + human-like mouse/timing. */
+  stealth?: boolean;
 }
 
 /** Construct an engine bound to a live Chrome (remote-debugging) instance. */
@@ -57,6 +59,8 @@ export async function createEngine(
   negativeMemory?: NegativeMemory;
   /** Live Playwright Page — only present for the Playwright engine (SoM repair). */
   page?: import("playwright-core").Page;
+  /** Raw CDP session — only present for the CDP engine (stealth / screenshots). */
+  cdp?: CdpSession;
 }> {
   if (engine === "playwright") {
     // Preflight: confirm we can attach to a visible Chrome before doing anything.
@@ -127,12 +131,14 @@ export async function createEngine(
   }
   console.error(`[local-runner] Attached browser target: ${target.title || "(untitled)"} ${target.url || ""}`);
   const cdp = new CdpSession(target.webSocketDebuggerUrl);
-  const browser = new LocalBrowser(cdp, opts.screenshotSink);
+  const browser = new LocalBrowser(cdp, opts.screenshotSink, { stealth: opts.stealth });
   await browser.init();
+  if (opts.stealth) console.error("[local-runner] Stealth ON (CDP Runtime.enable skipped + human-like mouse/timing)");
   return {
     engine,
     executeTool: (t, i) => browser.executeTool(t, i),
     close: async () => cdp.close(),
+    cdp,
   };
 }
 

@@ -1,0 +1,43 @@
+{
+  "startTime": "2026-06-01T17:05:52.241Z",
+  "endTime": "2026-06-01T17:05:52.688Z",
+  "status": "error",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "toolCounts": {},
+    "readPageCount": 0,
+    "failures": 0,
+    "pagesComplete": 0,
+    "readPageByMode": {
+      "summary": 0,
+      "actions": 0,
+      "errors": 0,
+      "form_summary": 0,
+      "full": 0,
+      "region": 0,
+      "unspecified": 0
+    },
+    "screenshotsCaptured": 0,
+    "screenshotsBlocked": 0,
+    "patternReplayTurns": 0,
+    "patternReplaySuccess": 0,
+    "blockedMalformedComputer": 0,
+    "blockedRepeatedFailure": 0,
+    "blockedFullReadThrottle": 0,
+    "blockedUploadClick": 0,
+    "blockedSubmitClick": 0,
+    "blockedCrossDomainNav": 0,
+    "blockedDisabledClick": 0,
+    "blockedDisabledFormInput": 0,
+    "blockedReadonlyFormInput": 0,
+    "dateAdaptedFills": 0,
+    "formInputRejectedRevert": 0,
+    "staleRefSelfHeals": 0,
+    "estimatedReadPageTokensSavedVsAllFull": 0,
+    "repeatedActions": []
+  }
+}

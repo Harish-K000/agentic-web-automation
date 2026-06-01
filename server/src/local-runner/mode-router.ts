@@ -51,10 +51,38 @@ export async function runModeRouter(mode: RunMode, deps: ModeDeps): Promise<Mode
       return runRepairMode(deps, emit, events);
     case "explore":
       return runExploreMode(deps, emit, events);
+    case "autopilot":
+      return runAutopilotMode(deps, emit, events);
     case "auto":
     default:
       return runAutoMode(deps, emit, events);
   }
+}
+
+// ---------------------------------------------------------------------------
+// autopilot mode — top-level autonomous navigator (multi-page journey)
+// ---------------------------------------------------------------------------
+
+async function runAutopilotMode(deps: ModeDeps, emit: Emit, events: ModeEvent[]): Promise<ModeResult> {
+  emit("autopilot:start");
+  if (!deps.autopilot) {
+    const blocker: BlockerInfo = {
+      errorCode: "NAVIGATOR_STUCK",
+      message: "Autopilot mode is not available (no navigator configured).",
+    };
+    emit("autopilot:unavailable");
+    return { mode: "autopilot", status: "blocked", blocker, events };
+  }
+  const result = await deps.autopilot();
+  // Navigator emits its own fine-grained move events via deps.emit; map its
+  // terminal result onto the mode-router's status vocabulary.
+  const status: ModeResult["status"] =
+    result.status === "complete" ? "complete"
+    : result.status === "max_moves" ? "max_steps"
+    : result.status === "error" ? "error"
+    : "blocked";
+  emit("autopilot:done", { status: result.status, movesUsed: result.movesUsed, visited: result.visitedUrls.length });
+  return { mode: "autopilot", status, blocker: result.blocker, events };
 }
 
 // ---------------------------------------------------------------------------

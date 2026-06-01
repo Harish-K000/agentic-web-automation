@@ -1,0 +1,8 @@
+{"ts":"2026-06-01T20:15:37.316Z","type":"mode_event","phase":"autopilot:start","detail":{"task":"Apply for the Lead Software Engineer position at Guardian Life using my profile. Stop before final submit.","maxMoves":30}}
+{"ts":"2026-06-01T20:15:37.315Z","type":"mode_event","phase":"autopilot:start"}
+{"ts":"2026-06-01T20:15:37.315Z","type":"mode_event","phase":"router:start","detail":{"mode":"autopilot"}}
+{"ts":"2026-06-01T20:15:37.326Z","type":"mode_event","phase":"autopilot:classify","detail":{"move":1,"type":"ats-form","confidence":0.85,"reason":"known ATS platform: workday","usedVision":false,"url":"https://guardianlife.wd5.myworkdayjobs.com/en-US/Guardian-Life-Careers/job/New-York/Lead-Software-Engineer_R000109202"}}
+{"ts":"2026-06-01T20:15:40.693Z","type":"mode_event","phase":"autopilot:start_application","detail":{"ok":true}}
+{"ts":"2026-06-01T20:15:44.565Z","type":"recipe_action","step":1,"action":"ClickPrimaryAction","fieldIntent":"resume"}
+{"ts":"2026-06-01T20:15:46.654Z","type":"mode_event","phase":"autopilot:done","detail":{"status":"complete","movesUsed":1,"visited":1}}
+{"ts":"2026-06-01T20:15:46.654Z","type":"mode_event","phase":"autopilot:ats_form","detail":{"status":"complete"}}

@@ -1,0 +1,106 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.email"
+    },
+    {
+      "type": "FillField",
+      "value": "Akash@2001",
+      "searchText": "Password"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Sign In"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Apply Manually"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.firstName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.lastName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "personal.phone"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "coverLetter"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.currentEmployer"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.currentTitle"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.highestDegree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.school"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "skills.list"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization.workAuthorization",
+      "searchText": "Yes"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "authorization visaSponsorship",
+      "searchText": "No"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.gender",
+      "searchText": "Prefer not to answer"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.raceEthnicity",
+      "searchText": "Prefer not to answer"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.veteranStatus",
+      "searchText": "Prefer not to answer"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "diversity.disabilityStatus",
+      "searchText": "Prefer not to answer"
+    },
+    {
+      "type": "ClickPrimaryAction",
+      "searchText": "Save and Continue"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780334503686
+}

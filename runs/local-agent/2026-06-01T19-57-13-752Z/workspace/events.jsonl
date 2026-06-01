@@ -1,0 +1,15 @@
+{"ts":"2026-06-01T19:57:13.796Z","type":"mode_event","phase":"autopilot:start"}
+{"ts":"2026-06-01T19:57:13.797Z","type":"mode_event","phase":"autopilot:start","detail":{"task":"Apply to a new grad software engineer role","maxMoves":3}}
+{"ts":"2026-06-01T19:57:13.796Z","type":"mode_event","phase":"router:start","detail":{"mode":"autopilot"}}
+{"ts":"2026-06-01T19:57:14.624Z","type":"mode_event","phase":"autopilot:classify","detail":{"move":1,"type":"github-job-repo","confidence":0.9,"reason":"github.com job-listing repository","usedVision":false,"url":"https://github.com/SimplifyJobs/New-Grad-Positions"}}
+{"ts":"2026-06-01T19:57:16.909Z","type":"mode_event","phase":"autopilot:aggregator","detail":{"ok":true,"navigatedTo":"https://jobs.lever.co/veeva/907dccc7-0052-41e9-920b-28e5ba6aaba9/apply"}}
+{"ts":"2026-06-01T19:57:17.002Z","type":"mode_event","phase":"autopilot:classify","detail":{"move":2,"type":"ats-form","confidence":0.85,"reason":"known ATS platform: lever","usedVision":false,"url":"https://jobs.lever.co/veeva/907dccc7-0052-41e9-920b-28e5ba6aaba9/apply"}}
+{"ts":"2026-06-01T19:57:21.203Z","kind":"orchestrator_step","step":1,"type":"perception","layer":{"url":"https://github.com/SimplifyJobs/New-Grad-Positions","platform":"generic","hasOverlay":false,"stepTitle":"Navigation Menu","requiredMissing":0,"requiredFilled":0}}
+{"ts":"2026-06-01T19:57:21.203Z","kind":"orchestrator_step","step":1,"type":"action","action":{"type":"ClickPrimaryAction","fieldLabel":"Continue"}}
+{"ts":"2026-06-01T19:57:25.297Z","kind":"orchestrator_step","step":1,"type":"verification","result":"URL did not change from https://github.com/SimplifyJobs/New-Grad-Positions within 4000ms."}
+{"ts":"2026-06-01T19:57:25.887Z","kind":"orchestrator_step","step":2,"type":"action","action":{"type":"ClickPrimaryAction","fieldLabel":"Continue"}}
+{"ts":"2026-06-01T19:57:25.887Z","kind":"orchestrator_step","step":2,"type":"perception","layer":{"url":"https://github.com/SimplifyJobs/New-Grad-Positions","platform":"generic","hasOverlay":false,"stepTitle":"Navigation Menu","requiredMissing":0,"requiredFilled":0}}
+{"ts":"2026-06-01T19:57:30.110Z","kind":"orchestrator_step","step":2,"type":"verification","result":"URL did not change from https://github.com/SimplifyJobs/New-Grad-Positions within 4000ms."}
+{"ts":"2026-06-01T19:57:30.678Z","kind":"orchestrator_step","step":3,"type":"perception","layer":{"url":"https://github.com/SimplifyJobs/New-Grad-Positions","platform":"generic","hasOverlay":false,"stepTitle":"Navigation Menu","requiredMissing":0,"requiredFilled":0}}
+{"ts":"2026-06-01T19:57:30.677Z","type":"mode_event","phase":"autopilot:ats_form","detail":{"status":"blocked","blocker":"LOOP_GUARD_STOPPED"}}
+{"ts":"2026-06-01T19:57:30.677Z","type":"mode_event","phase":"autopilot:done","detail":{"status":"blocked","movesUsed":2,"visited":2}}

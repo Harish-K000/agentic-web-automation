@@ -17,7 +17,7 @@
  */
 import { getActiveCapabilities } from "../llm/client.js";
 /** Roles that consume image input (vision specialists). */
-const VISION_ROLES = new Set(["somVision", "finalVision"]);
+const VISION_ROLES = new Set(["somVision", "finalVision", "navigatorVision"]);
 export const ROLE_DEFAULTS = {
     developerBrain: "qwen.qwen3-next-80b-a3b",
     // Known-page tool selection: a cheap text model is sufficient.
@@ -25,9 +25,13 @@ export const ROLE_DEFAULTS = {
     discovery: "qwen.qwen3-next-80b-a3b",
     repair: "qwen.qwen3-next-80b-a3b",
     somText: "qwen.qwen3-next-80b-a3b",
+    // Autopilot navigator: page classification + bounded reasoning (text).
+    navigator: "qwen.qwen3-next-80b-a3b",
     // Visual specialists.
     somVision: "qwen.qwen3-vl-235b-a22b",
     finalVision: "qwen.qwen3-vl-235b-a22b",
+    // Navigator vision fallback (screenshot → page classification).
+    navigatorVision: "qwen.qwen3-vl-235b-a22b",
 };
 /** Role-specific env override (developerBrain has no dedicated env — uses TEXT). */
 const ROLE_ENV = {
@@ -37,6 +41,8 @@ const ROLE_ENV = {
     somText: "LOCAL_RUNNER_SOM_TEXT_MODEL",
     somVision: "LOCAL_RUNNER_SOM_VISION_MODEL",
     finalVision: "LOCAL_RUNNER_FINAL_VISION_MODEL",
+    navigator: "LOCAL_RUNNER_NAVIGATOR_MODEL",
+    navigatorVision: "LOCAL_RUNNER_NAVIGATOR_VISION_MODEL",
 };
 /**
  * Does a specific model id support image input (vision)?
@@ -99,6 +105,8 @@ export function resolveRouting(cliModel, env = process.env) {
         somTextModel: resolveModelForRole("somText", cliModel, env),
         somVisionModel: resolveModelForRole("somVision", cliModel, env),
         finalVisionModel: resolveModelForRole("finalVision", cliModel, env),
+        navigatorModel: resolveModelForRole("navigator", cliModel, env),
+        navigatorVisionModel: resolveModelForRole("navigatorVision", cliModel, env),
     };
 }
 /** Human-readable startup summary. */
@@ -111,5 +119,7 @@ export function formatRouting(r) {
         `  SoM text: ${r.somTextModel}`,
         `  SoM vision: ${r.somVisionModel}`,
         `  final vision: ${r.finalVisionModel}`,
+        `  navigator: ${r.navigatorModel}`,
+        `  navigator vision: ${r.navigatorVisionModel}`,
     ].join("\n");
 }
