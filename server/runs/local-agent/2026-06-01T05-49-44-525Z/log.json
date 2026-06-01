@@ -1,0 +1,44 @@
+{
+  "task": "Apply for the Lead Software Engineer position at Guardian Life. Currently on step 3 My Experience. Fill work experience, education, and any other fields. Then continue through all remaining steps 4 through 7.",
+  "startTime": "2026-06-01T05:49:44.526Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T05:50:16.368Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Required recipe field \"workHistory.jobTitle\" is not present on the page.",
+      "field": "workHistory.jobTitle"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T05:49:48.661Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T05:49:48.662Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T05:49:52.738Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T05:50:16.348Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

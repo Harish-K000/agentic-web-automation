@@ -1,0 +1,43 @@
+{
+  "pass": true,
+  "checks": [
+    {
+      "name": "required_fields_filled_or_blocked",
+      "pass": true,
+      "detail": "requiredMissing=0"
+    },
+    {
+      "name": "resume_uploaded",
+      "pass": true,
+      "detail": "resumePathExists=true uploadSucceeded=true"
+    },
+    {
+      "name": "no_validation_errors",
+      "pass": true,
+      "detail": "hasValidationErrors=false"
+    },
+    {
+      "name": "final_submit_gate",
+      "pass": true,
+      "detail": "clicked=false allowed=false"
+    },
+    {
+      "name": "advanced_after_primary",
+      "pass": true,
+      "detail": "advanced=true"
+    }
+  ],
+  "needsVisionVerification": false,
+  "ambiguousReasons": [],
+  "summary": "all critical points verified (DOM)",
+  "facts": {
+    "hadUpload": true,
+    "uploadSucceeded": true,
+    "emailRequired": false,
+    "emailSucceeded": false,
+    "hadPrimaryAction": true,
+    "advanced": true,
+    "finalSubmitClicked": false,
+    "finalSubmitBlocked": false
+  }
+}

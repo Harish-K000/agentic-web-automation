@@ -1,0 +1,12 @@
+{
+  "status": "complete",
+  "toolCalls": 0,
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "message": "run finished",
+  "elapsedMs": 14095,
+  "updatedAt": "2026-06-01T05:35:35.252Z"
+}

@@ -1,0 +1,44 @@
+{
+  "task": "Apply to this Workday job using my profile. Stop before final submit unless explicitly allowed.",
+  "url": "https://workday.wd5.myworkdayjobs.com/en-US/Workday/details/Senior-Software-Development-Engineer_JR-0107127?source=Careers_Website",
+  "startTime": "2026-05-31T18:15:17.839Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-05-31T18:15:55.550Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "No file path in profile for \"files.resume\"."
+    },
+    "events": [
+      {
+        "ts": "2026-05-31T18:15:18.607Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-05-31T18:15:18.607Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-05-31T18:15:18.893Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-05-31T18:15:55.541Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "status": "blocked",
+  "mode": "auto",
+  "phase": "done",
+  "routing": {
+    "textModel": "qwen.qwen3-coder-next",
+    "routerModel": "qwen.qwen3-coder-next",
+    "discoveryModel": "qwen.qwen3-coder-next",
+    "repairModel": "qwen.qwen3-coder-next",
+    "somTextModel": "qwen.qwen3-coder-next",
+    "somVisionModel": "qwen.qwen3-vl-235b-a22b",
+    "finalVisionModel": "qwen.qwen3-vl-235b-a22b"
+  },
+  "updatedAt": "2026-06-01T05:09:34.492Z"
+}

@@ -1,0 +1,102 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "coverLetter"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "howDidYouHear",
+      "searchText": "profile.howDidYouHear"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "workAuthorization",
+      "searchText": "profile.workAuthorization"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "workAuthorization",
+      "searchText": "profile.workAuthorization"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "referral"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "skills"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "projects"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "additionalInfo"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "summary"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780291219384
+}

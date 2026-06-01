@@ -1,0 +1,6 @@
+{"ts":"2026-06-01T05:56:50.308Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T05:56:50.309Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T05:56:54.553Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-06-01T05:57:12.768Z","type":"recipe_action","step":1,"action":"ClickPrimaryAction","fieldIntent":"workHistory.jobTitle"}
+{"ts":"2026-06-01T05:57:30.985Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"VALUE_NOT_COMMITTED"}}
+{"ts":"2026-06-01T05:57:30.987Z","kind":"issue","type":"discovery_verification_failed","summary":"fail; terminal_status, no_unresolved_blocker","blocker":"VALUE_NOT_COMMITTED"}

@@ -1,0 +1,1 @@
+src/local-runner/explore-runner.ts(96,7): error TS2353: Object literal may only specify known properties, and 'allowFinalSubmit' does not exist in type 'VerifyInput'.

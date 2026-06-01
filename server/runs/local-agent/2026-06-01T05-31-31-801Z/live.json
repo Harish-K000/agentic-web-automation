@@ -1,0 +1,12 @@
+{
+  "status": "blocked",
+  "toolCalls": 0,
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "message": "run finished",
+  "elapsedMs": 14470,
+  "updatedAt": "2026-06-01T05:31:46.271Z"
+}

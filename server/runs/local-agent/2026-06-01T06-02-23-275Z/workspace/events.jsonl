@@ -1,0 +1,7 @@
+{"ts":"2026-06-01T06:02:23.455Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T06:02:23.455Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T06:02:23.475Z","type":"recipe_run_start","recipeId":"workday:application:2b621"}
+{"ts":"2026-06-01T06:02:23.472Z","type":"mode_event","phase":"auto:recipe","detail":{"recipeId":"workday:application:2b621"}}
+{"ts":"2026-06-01T06:02:23.483Z","type":"recipe_action","step":1,"action":"UploadFile","fieldIntent":"resume"}
+{"ts":"2026-06-01T06:02:24.720Z","type":"mode_event","phase":"auto:safety_stop","detail":{"blocker":"USER_INPUT_REQUIRED"}}
+{"ts":"2026-06-01T06:02:24.722Z","type":"recipe_run_failure","recipeId":"workday:application:2b621","field":"resume","blocker":"USER_INPUT_REQUIRED"}

@@ -1,0 +1,129 @@
+{
+  "personal": {
+    "firstName": "Akash",
+    "lastName": "Sureshkumar",
+    "email": "akashsureshkumar.dev@gmail.com",
+    "phone": "7167090514",
+    "phoneCountryCode": "United States (+1)",
+    "address": {
+      "street": "77 Heath St",
+      "city": "Buffalo",
+      "state": "New York",
+      "zip": "14214",
+      "county": "Erie",
+      "country": "United States of America"
+    },
+    "linkedIn": "https://www.linkedin.com/in/akash-sureshkumar/",
+    "github": "https://github.com/akashvignesh",
+    "website": "",
+    "pronouns": ""
+  },
+  "workAuthorization": {
+    "authorizedToWork": true,
+    "requiresSponsorship": false,
+    "visaStatus": "STEM OPT"
+  },
+  "equalOpportunity": {
+    "gender": "Male",
+    "ethnicity": "Asian",
+    "veteranStatus": "I am not a protected veteran",
+    "disabilityStatus": "I don't wish to answer"
+  },
+  "experience": {
+    "yearsTotal": "3.5",
+    "currentTitle": "Software Engineer, Research",
+    "currentCompany": "University at Buffalo",
+    "desiredSalary": "",
+    "salaryExpectations": "competitive"
+  },
+  "workHistory": [
+    {
+      "company": "University at Buffalo",
+      "title": "Software Engineer, Research",
+      "startDate": "Feb 2026",
+      "endDate": "Present",
+      "location": "Buffalo, NY",
+      "description": "Architected a Faculty Portal serving 200+ users across 6 departments, exposing 7+ RESTful APIs on Java Spring Boot with JWT/OAuth2-based stateless auth and Hibernate/JPA-backed PostgreSQL, achieving 99.9% uptime. Reduced query response time by 40% through normalized schema design. Implemented CI/CD via GitHub Actions with Docker, reducing deployment cycle from 30 min to under 5 min."
+    },
+    {
+      "company": "Guardian Life",
+      "title": "Software Engineer II",
+      "startDate": "Apr 2024",
+      "endDate": "Aug 2024",
+      "location": "Chennai, India",
+      "description": "Reduced MTTR from 5 days to 2 days on Group Benefits eligibility platform (99.9% SLA, 500+ concurrent sessions) by building real-time Splunk dashboards and AWS CloudWatch alarms. Cut release cycle from 1 hour to 15 min by leading decomposition of monolith into event-driven microservices. Reduced cyclomatic complexity by 75% across 25+ services, mentored 7 engineers."
+    },
+    {
+      "company": "Guardian Life",
+      "title": "Software Engineer I",
+      "startDate": "Oct 2022",
+      "endDate": "Mar 2024",
+      "location": "Chennai, India",
+      "description": "Reduced API p95 latency from 455ms to 120ms (3x throughput, 60% DB read reduction) by rewriting Oracle/SQL execution plans with covering indexes and introducing Redis distributed cache with TTL-based invalidation across 12+ high-traffic endpoints. Improved system reliability by 35% and reduced critical production incidents by 40%."
+    },
+    {
+      "company": "Guardian Life",
+      "title": "Software Engineer Intern",
+      "startDate": "Apr 2022",
+      "endDate": "Sep 2022",
+      "location": "Chennai, India",
+      "description": "Owned end-to-end SDLC delivery of 5+ production eligibility features on Java Spring Boot microservices platform (Oracle), reducing manual adjudication time by 15% per feature. Authored JUnit/Mockito contract tests covering 15+ edge cases. Built 3+ Angular UI workflows, cut new-engineer ramp-up from 2 days to 4 hours."
+    }
+  ],
+  "education": [
+    {
+      "school": "University at Buffalo",
+      "degree": "Master of Science",
+      "fieldOfStudy": "Engineering Science",
+      "graduationYear": "2025",
+      "graduationMonth": "December",
+      "gpa": ""
+    },
+    {
+      "school": "Sri Sairam Engineering College",
+      "degree": "Bachelor of Engineering",
+      "fieldOfStudy": "Computer Science and Engineering",
+      "graduationYear": "2022",
+      "graduationMonth": "June",
+      "gpa": ""
+    }
+  ],
+  "skills": [
+    "Java", "JavaScript", "TypeScript", "Python", "SQL", "Bash",
+    "Spring Boot", "Spring Security", "JWT", "OAuth2", "Hibernate", "JPA",
+    "REST APIs", "Microservices", "Node.js", "React", "Angular",
+    "AWS", "CloudWatch", "SNS", "SQS", "EKS",
+    "Docker", "GitHub Actions", "CI/CD", "Linux",
+    "PostgreSQL", "MySQL", "Oracle", "Redis",
+    "Splunk", "AppDynamics",
+    "JUnit", "Mockito", "TDD", "SonarQube", "Agile", "Scrum"
+  ],
+  "projects": [
+    {
+      "name": "Multimodal Pump Fault Risk Prediction API",
+      "tech": "FastAPI, LightGBM, Docker, AWS",
+      "date": "Oct–Dec 2025",
+      "description": "Built and containerized a production inference service with Docker Compose, health checks, structured logging, and a /metrics endpoint; optimized hot-path 13x (12.1ms to 0.95ms) delivering +26% throughput at 75 concurrent users."
+    },
+    {
+      "name": "NYC Taxi Demand Predictor",
+      "tech": "Python, LightGBM, Hopsworks, PostgreSQL, Power BI",
+      "date": "Jan–Mar 2025",
+      "description": "Designed an end-to-end MLOps pipeline with a Hopsworks feature store, champion/challenger model registry, and Confluent Kafka ingestion; exposed live predictions via a Power BI dashboard integrated with a Streamlit frontend."
+    }
+  ],
+  "howDidYouHear": "LinkedIn",
+  "referral": {
+    "referredBy": "",
+    "referralEmployee": ""
+  },
+  "coverLetter": "",
+  "resumePath": "C:\\Users\\Windows\\Downloads\\AkashSureshkumar_SoftwareEngineerResume.pdf",
+  "additionalInfo": {
+    "willingToRelocate": false,
+    "remotePreference": "hybrid",
+    "startDate": "immediately",
+    "noticePeriod": "2 weeks"
+  },
+  "summary": "Java Software Engineer with 3.5+ years building enterprise microservices, RESTful APIs, and cloud-native systems on Spring Boot, Hibernate/JPA, Redis, and AWS — including hands-on delivery experience within Guardian Life's Group Benefits platform. Proven technical leader with a track record of driving Agile teams, enforcing TDD practices, and owning end-to-end SDLC from design through production monitoring with Splunk and CloudWatch."
+}

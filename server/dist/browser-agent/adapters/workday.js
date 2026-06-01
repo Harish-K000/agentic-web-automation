@@ -442,19 +442,43 @@ export async function selectSource(executeTool, ref, userValue, tabId) {
 // ---------------------------------------------------------------------------
 export async function uploadFile(executeTool, filePath, tabId) {
     const tabArgs = tabId !== undefined ? { tabId } : {};
-    // Find the file input
-    const findResult = await executeTool("javascript_tool", {
-        action: "javascript_exec",
-        text: `(() => {
-      const input = document.querySelector('input[type="file"]');
-      if (!input) return { found: false };
-      // Get ref via hanziLocalRef
-      return { found: true, ref: input.__hanziLocalRef || null };
-    })()`,
-        ...tabArgs,
-    });
-    const ref = findResult.output?.ref;
-    if (!ref) {
+    // Find file input — returns { found, ref } where ref may be null for hidden inputs
+    const findInput = async () => {
+        const r = await executeTool("javascript_tool", {
+            action: "javascript_exec",
+            text: `(() => {
+        const input = document.querySelector('input[type="file"]');
+        if (input) return { found: true, ref: input.__hanziLocalRef || null };
+        for (const el of document.querySelectorAll('*')) {
+          if (el.shadowRoot) {
+            const si = el.shadowRoot.querySelector('input[type="file"]');
+            if (si) return { found: true, ref: si.__hanziLocalRef || null };
+          }
+        }
+        return { found: false, ref: null };
+      })()`,
+            ...tabArgs,
+        });
+        return { found: r.output?.found ?? false, ref: r.output?.ref ?? null };
+    };
+    // First attempt
+    let { found, ref } = await findInput();
+    // Not in DOM yet — click the "Select file" trigger and wait for it to mount
+    if (!found) {
+        await executeTool("javascript_tool", {
+            action: "javascript_exec",
+            text: `(() => {
+        const btn = [...document.querySelectorAll('button, [role="button"], label')]
+          .find(el => /select file|upload|attach|browse/i.test(el.textContent || ''));
+        if (btn) { btn.click(); return { clicked: true }; }
+        return { clicked: false };
+      })()`,
+            ...tabArgs,
+        });
+        await new Promise((r) => setTimeout(r, 1200));
+        ({ found, ref } = await findInput());
+    }
+    if (!found) {
         return {
             ok: false,
             blocker: {
@@ -463,7 +487,13 @@ export async function uploadFile(executeTool, filePath, tabId) {
             },
         };
     }
-    const uploadResult = await executeTool("file_upload", { ref, filePath, ...tabArgs });
+    // ref may be null for hidden inputs (extension skips them). Pass ref when
+    // available; otherwise the Playwright engine falls back to
+    // page.locator('input[type="file"]').first() automatically.
+    const uploadArgs = { filePath, ...tabArgs };
+    if (ref)
+        uploadArgs.ref = ref;
+    const uploadResult = await executeTool("file_upload", uploadArgs);
     return { ok: !uploadResult.error };
 }
 // ---------------------------------------------------------------------------

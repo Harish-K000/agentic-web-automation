@@ -31,12 +31,12 @@ export type ModelRole =
 const VISION_ROLES = new Set<ModelRole>(["somVision", "finalVision"]);
 
 export const ROLE_DEFAULTS: Record<ModelRole, string> = {
-  developerBrain: "qwen.qwen3-coder-next",
+  developerBrain: "qwen.qwen3-next-80b-a3b",
   // Known-page tool selection: a cheap text model is sufficient.
-  router: "qwen.qwen3-coder-next",
-  discovery: "qwen.qwen3-coder-next",
-  repair: "qwen.qwen3-coder-next",
-  somText: "qwen.qwen3-coder-next",
+  router: "qwen.qwen3-next-80b-a3b",
+  discovery: "qwen.qwen3-next-80b-a3b",
+  repair: "qwen.qwen3-next-80b-a3b",
+  somText: "qwen.qwen3-next-80b-a3b",
   // Visual specialists.
   somVision: "qwen.qwen3-vl-235b-a22b",
   finalVision: "qwen.qwen3-vl-235b-a22b",

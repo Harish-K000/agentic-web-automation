@@ -1,0 +1,43 @@
+{
+  "task": "Apply for the Lead Software Engineer position at Guardian Life",
+  "startTime": "2026-06-01T06:07:29.576Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T06:07:34.445Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "DISCOVERY_FAILED",
+      "message": "Developer brain failed: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: qwen.qwen3-next-80b-a3b\"},\"request_id\":\"req_011Cbc3E7nW74yqp7NCiZHNg\"}"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T06:07:33.752Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T06:07:33.752Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T06:07:33.941Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T06:07:34.434Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "DISCOVERY_FAILED"
+        }
+      }
+    ]
+  }
+}

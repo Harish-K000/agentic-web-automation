@@ -1,0 +1,5 @@
+{"ts":"2026-06-01T05:09:34.053Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-06-01T05:09:34.053Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-06-01T05:09:34.071Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-06-01T05:09:34.486Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"DISCOVERY_FAILED"}}
+{"ts":"2026-06-01T05:09:34.489Z","kind":"issue","type":"discovery_brain_error","message":"404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: qwen.qwen3-coder-next\"},\"request_id\":\"req_011CbbxobM2yFvpidxSn7JfX\"}"}

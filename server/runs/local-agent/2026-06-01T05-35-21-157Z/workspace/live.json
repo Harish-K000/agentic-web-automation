@@ -1,0 +1,16 @@
+{
+  "status": "complete",
+  "mode": "auto",
+  "phase": "done",
+  "routing": {
+    "textModel": "qwen.qwen3-next-80b-a3b",
+    "routerModel": "qwen.qwen3-next-80b-a3b",
+    "discoveryModel": "qwen.qwen3-next-80b-a3b",
+    "repairModel": "qwen.qwen3-next-80b-a3b",
+    "somTextModel": "qwen.qwen3-next-80b-a3b",
+    "somVisionModel": "qwen.qwen3-vl-235b-a22b",
+    "finalVisionModel": "qwen.qwen3-vl-235b-a22b"
+  },
+  "recipeId": "workday:application:2b621",
+  "updatedAt": "2026-06-01T05:35:35.248Z"
+}

@@ -1,0 +1,44 @@
+{
+  "task": "Apply to this Workday job using my profile. Stop before final submit unless explicitly allowed.",
+  "url": "https://workday.wd5.myworkdayjobs.com/en-US/Workday/details/Senior-Software-Development-Engineer_JR-0107127?source=Careers_Website",
+  "startTime": "2026-05-31T18:10:49.588Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-05-31T18:10:50.711Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "DISCOVERY_FAILED",
+      "message": "Developer brain failed: Bedrock bearer call failed: HTTP 403 Forbidden {\"Message\":\"Authentication failed: Please make sure your API Key is valid.\"}"
+    },
+    "events": [
+      {
+        "ts": "2026-05-31T18:10:50.225Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-05-31T18:10:50.226Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-05-31T18:10:50.305Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-05-31T18:10:50.703Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "DISCOVERY_FAILED"
+        }
+      }
+    ]
+  }
+}

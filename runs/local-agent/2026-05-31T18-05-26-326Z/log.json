@@ -1,0 +1,44 @@
+{
+  "task": "Apply to this Workday job using my profile. Stop before final submit unless explicitly allowed.",
+  "url": "https://workday.wd5.myworkdayjobs.com/en-US/Workday/details/Senior-Software-Development-Engineer_JR-0107127?source=Careers_Website",
+  "startTime": "2026-05-31T18:05:26.327Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-05-31T18:05:27.783Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "DISCOVERY_FAILED",
+      "message": "Developer brain failed: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: moonshotai.kimi-k2.5\"},\"request_id\":\"req_011Cbb6AKoJTqqHBBium73fb\"}"
+    },
+    "events": [
+      {
+        "ts": "2026-05-31T18:05:26.970Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-05-31T18:05:26.970Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-05-31T18:05:27.123Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-05-31T18:05:27.771Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "DISCOVERY_FAILED"
+        }
+      }
+    ]
+  }
+}

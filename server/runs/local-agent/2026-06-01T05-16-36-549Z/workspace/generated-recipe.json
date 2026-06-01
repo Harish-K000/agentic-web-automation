@@ -1,0 +1,61 @@
+{
+  "id": "workday:application:2b621",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "2b621",
+  "actions": [
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "coverLetter"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "howDidYouHear",
+      "searchText": "profile.howDidYouHear"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "referral"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "additionalInfo"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "summary"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "workAuthorization",
+      "searchText": "profile.workAuthorization"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity.gender"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity.ethnicity"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity.veteran"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "equalOpportunity",
+      "searchText": "profile.equalOpportunity.disability"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780291005739
+}

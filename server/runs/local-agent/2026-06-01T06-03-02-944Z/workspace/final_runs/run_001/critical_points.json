@@ -1,0 +1,13 @@
+[
+  {
+    "point": "first_page_loaded",
+    "ts": "2026-06-01T06:03:03.413Z"
+  },
+  {
+    "point": "failure_or_repair",
+    "ts": "2026-06-01T06:03:04.968Z",
+    "detail": {
+      "type": "recipe_upload"
+    }
+  }
+]

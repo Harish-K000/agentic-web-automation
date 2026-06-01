@@ -1,0 +1,56 @@
+{
+  "id": "workday:application:272f681f",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "272f681f",
+  "actions": [
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.jobTitle"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.companyName"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.location"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.isCurrent"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.startDate.year"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "workHistory.endDate.year"
+    },
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "education.institution",
+      "searchText": "University at Buffalo"
+    },
+    {
+      "type": "SelectOption",
+      "fieldIntent": "education.degree"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "education.graduationDate.year"
+    },
+    {
+      "type": "FillField",
+      "fieldIntent": "projects.projectUrl"
+    },
+    {
+      "type": "UploadFile",
+      "fieldIntent": "resume"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780293007187
+}

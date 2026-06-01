@@ -1,0 +1,16 @@
+{
+  "id": "workday:application:9ea3345b",
+  "platform": "workday",
+  "flow": "application",
+  "stepFingerprint": "9ea3345b",
+  "actions": [
+    {
+      "type": "SearchPromptAndSelect",
+      "fieldIntent": "workAuthorization",
+      "searchText": "United States"
+    }
+  ],
+  "successCount": 0,
+  "failCount": 0,
+  "lastUsed": 1780292559494
+}

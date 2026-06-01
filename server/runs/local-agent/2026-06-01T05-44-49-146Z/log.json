@@ -1,0 +1,44 @@
+{
+  "task": "We are on step 2 My Information of the Guardian Life Workday application. The only missing required field is How Did You Hear About Us - fill it with LinkedIn (from profile.howDidYouHear), then click Save and Continue to advance to step 3.",
+  "startTime": "2026-06-01T05:44:49.147Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "turns": [],
+  "endTime": "2026-06-01T05:45:08.409Z",
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "Required recipe field \"howDidYouHear\" is not present on the page.",
+      "field": "howDidYouHear"
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T05:44:53.269Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T05:44:53.269Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T05:44:56.205Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T05:45:08.384Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}

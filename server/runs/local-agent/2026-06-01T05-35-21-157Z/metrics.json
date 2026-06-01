@@ -1,0 +1,38 @@
+{
+  "startTime": "2026-06-01T05:35:21.158Z",
+  "endTime": "2026-06-01T05:35:35.250Z",
+  "status": "complete",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "auto",
+    "recipeId": "workday:application:2b621",
+    "events": [
+      {
+        "ts": "2026-06-01T05:35:25.317Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T05:35:25.317Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T05:35:25.937Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T05:35:35.215Z",
+        "phase": "auto:discover_complete",
+        "detail": {
+          "recipeId": "workday:application:2b621"
+        }
+      }
+    ]
+  }
+}

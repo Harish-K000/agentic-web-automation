@@ -1,0 +1,5 @@
+{"ts":"2026-05-31T18:05:26.970Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
+{"ts":"2026-05-31T18:05:26.970Z","type":"mode_event","phase":"auto:check_recipe"}
+{"ts":"2026-05-31T18:05:27.123Z","type":"mode_event","phase":"auto:discover"}
+{"ts":"2026-05-31T18:05:27.771Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"DISCOVERY_FAILED"}}
+{"ts":"2026-05-31T18:05:27.781Z","kind":"issue","type":"discovery_brain_error","message":"404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: moonshotai.kimi-k2.5\"},\"request_id\":\"req_011Cbb6AKoJTqqHBBium73fb\"}"}

@@ -1,0 +1,41 @@
+{
+  "startTime": "2026-06-01T05:22:37.045Z",
+  "endTime": "2026-06-01T05:22:40.498Z",
+  "status": "blocked",
+  "usage": {
+    "inputTokens": 0,
+    "outputTokens": 0,
+    "apiCalls": 0
+  },
+  "analysis": {
+    "mode": "auto",
+    "blocker": {
+      "errorCode": "USER_INPUT_REQUIRED",
+      "message": "No file input found on the page. Resume upload may be on a different step."
+    },
+    "events": [
+      {
+        "ts": "2026-06-01T05:22:37.091Z",
+        "phase": "router:start",
+        "detail": {
+          "mode": "auto"
+        }
+      },
+      {
+        "ts": "2026-06-01T05:22:37.091Z",
+        "phase": "auto:check_recipe"
+      },
+      {
+        "ts": "2026-06-01T05:22:37.109Z",
+        "phase": "auto:discover"
+      },
+      {
+        "ts": "2026-06-01T05:22:40.489Z",
+        "phase": "auto:discover_failed",
+        "detail": {
+          "blocker": "USER_INPUT_REQUIRED"
+        }
+      }
+    ]
+  }
+}
