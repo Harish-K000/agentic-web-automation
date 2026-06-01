@@ -1,0 +1,28 @@
+<!--
+  Workday "Field of Study" education field — a selectinput whose option list is
+  a LARGE VIRTUALIZED list (aria-setsize=161 but only a handful of rows are
+  rendered at a time). Pasted from a real myworkdayjobs.com application page.
+  Expected detection: workday_prompt; the open list is virtualized.
+-->
+<div data-automation-id="formField-fieldOfStudy">
+  <label data-automation-id="formFieldLabel" for="education-15--fieldOfStudy">Field of Study</label>
+  <div data-uxi-widget-type="selectinput" data-uxi-element-id="selectinput-fieldOfStudy">
+    <input id="education-15--fieldOfStudy"
+           data-automation-id="searchBox"
+           data-uxi-widget-type="selectinput"
+           role="combobox"
+           aria-haspopup="listbox"
+           aria-required="false"
+           aria-expanded="true"
+           autocomplete="off"
+           type="text" />
+  </div>
+  <!-- Portaled option list (rendered at end of body in real Workday). -->
+  <div data-automation-id="activeListContainer" role="listbox" style="overflow-y:auto; max-height:240px;">
+    <div role="option" data-automation-id="promptOption" aria-setsize="161" aria-posinset="1">Biomedical Engineering</div>
+    <div role="option" data-automation-id="promptOption" aria-setsize="161" aria-posinset="2">Business Administration</div>
+    <div role="option" data-automation-id="promptOption" aria-setsize="161" aria-posinset="3">Chemical Engineering</div>
+    <div role="option" data-automation-id="promptOption" aria-setsize="161" aria-posinset="4">Civil Engineering</div>
+    <div role="option" data-automation-id="promptOption" aria-setsize="161" aria-posinset="5">Computer Science</div>
+  </div>
+</div>

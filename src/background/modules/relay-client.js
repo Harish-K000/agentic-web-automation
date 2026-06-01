@@ -96,6 +96,20 @@ export function proxyApiCall(url, body, onChunk, timeoutMs = 150000) {
   });
 }
 
+// ─── Raw Send (usable without importing mcp-bridge.js) ────────────
+/**
+ * Send a raw JSON message to the relay without message-type normalization.
+ * Use this from modules that cannot import mcp-bridge.js (circular dep).
+ * Returns false if the relay socket is not open.
+ */
+export function sendRawToRelay(message) {
+  if (!relaySocket || relaySocket.readyState !== WebSocket.OPEN) {
+    return false;
+  }
+  relaySocket.send(JSON.stringify(message));
+  return true;
+}
+
 // ─── Dispatch Helpers (called by mcp-bridge WebSocket handler) ──
 
 /**

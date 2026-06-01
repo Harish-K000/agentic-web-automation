@@ -10,6 +10,118 @@
  */
 export const CLAUDE_ONLY_TOOLS = ['turn_answer_start', 'update_plan'];
 
+/**
+ * Low-level browser tools are NO LONGER model-facing after the browser-agent
+ * refactor. They are dispatched ONLY internally — by the server-side
+ * orchestrator (server/src/browser-agent/) via the relay bridge, never chosen
+ * by an LLM. Letting the model decide whether to call read_page / computer /
+ * select_option / screenshot caused infinite loops on overlays, portaled
+ * dropdowns, and virtualized lists.
+ *
+ * `getToolsForUrl()` (the model-facing API surface) excludes every name in this
+ * set. The full definitions remain in TOOL_DEFINITIONS so the bridge can still
+ * resolve/execute them when the orchestrator requests them.
+ */
+/**
+ * ALL tools that must NOT be exposed to an outer LLM.
+ * This includes:
+ *   - Low-level browser interaction tools (read_page, computer, form_input, etc.)
+ *   - Navigation/tab/utility tools that the orchestrator drives internally
+ *   - Legacy planning tools (update_plan, turn_answer_start)
+ *
+ * The outer LLM sees ONLY browser_run_task / browser_continue /
+ * browser_status / browser_stop.  Everything below is orchestrator-internal.
+ */
+export const INTERNAL_ONLY_TOOLS = new Set([
+  // ── Low-level browser interaction ────────────────────────────────
+  'read_page',
+  'find',
+  'form_input',
+  'computer',
+  'inspect_ui',
+  'select_option',
+  'run_script',
+  'verify_action',
+  'javascript_tool',
+  'view_screenshot',
+  'suggest_reusable_tools',
+  'get_page_text',
+  // ── Navigation / tab management (orchestrator-owned) ─────────────
+  'navigate',
+  'tabs_context',
+  'tabs_create',
+  'tabs_close',
+  // ── File operations (orchestrator-owned) ─────────────────────────
+  'file_upload',
+  // ── Monitoring (orchestrator-owned) ──────────────────────────────
+  'read_console_messages',
+  'read_network_requests',
+  // ── Utility / agent scaffolding ───────────────────────────────────
+  'get_info',
+  'escalate',
+  'resize_window',
+  'solve_captcha',
+  // ── Claude-only planning scaffolding ──────────────────────────────
+  'update_plan',
+  'turn_answer_start',
+]);
+
+/**
+ * The only tools an LLM is allowed to call. These map to the browser-agent
+ * runtime (server/src/browser-agent/runtime.ts). browser_debug_state is
+ * developer-only and excluded from the default model-facing list.
+ */
+export const HIGH_LEVEL_TOOL_DEFINITIONS = [
+  {
+    name: 'browser_run_task',
+    description: `Run a browser automation task. An internal runtime owns the real Chrome browser (with the user's logins) and autonomously perceives the page, plans semantic actions, executes them, and verifies the result. Hardened for job-application flows (Workday, Greenhouse, Lever): overlays, portaled dropdowns, virtualized option lists, remote-search prompts, nested menus, and fuzzy option matching are all handled internally. You do NOT control clicks/typing/reading — describe the task and provide context (profile data, answers). Returns "complete", "blocked" (needs your input — see blocker), "max_steps", or "error".`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        task: { type: 'string', description: 'What to accomplish, e.g. "Apply to this Workday job using my profile".' },
+        url: { type: 'string', description: 'Starting URL (e.g. the job posting). Optional if already on the right page.' },
+        context: { type: 'string', description: 'All info the runtime may need: profile field values, screening answers, resume/cover-letter file paths, preferences.' },
+      },
+      required: ['task'],
+    },
+  },
+  {
+    name: 'browser_continue',
+    description: `Resume a blocked session by answering the runtime's question. Use after browser_run_task (or a prior browser_continue) returns status "blocked" — the "blocker" field says what is needed (choose among ambiguous dropdown candidates, supply a missing value, confirm a final submit). Your message is fed back and the runtime resumes.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'The session id returned by browser_run_task.' },
+        message: { type: 'string', description: 'Your answer/guidance to unblock the runtime.' },
+      },
+      required: ['session_id', 'message'],
+    },
+  },
+  {
+    name: 'browser_status',
+    description: `Check the status of one or all browser sessions (idle/running/complete/blocked/error/stopped), the last answer, any active blocker, and step count. Omit session_id to list all sessions.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'Optional. A specific session to inspect.' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'browser_stop',
+    description: `Stop a running browser session and optionally remove it. Use to cancel a task that is taking too long or is no longer needed.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        session_id: { type: 'string', description: 'The session id to stop.' },
+        remove: { type: 'boolean', description: 'If true, also delete the session record. Default false.' },
+      },
+      required: ['session_id'],
+    },
+  },
+];
+
 export const TOOL_DEFINITIONS = [
   {
     name: 'read_page',
@@ -536,6 +648,107 @@ The response will contain specific guidance on how to proceed.`,
   },
 
   // ---------------------------------------------------------------------------
+  // Phase D — Webwright-inspired advanced-UI tools. Crafted, deterministic
+  // handling of complex dropdowns so the model selects-by-text in 1-2 calls
+  // instead of looping read_page/screenshot/click 20-30 times.
+  // ---------------------------------------------------------------------------
+  {
+    name: 'inspect_ui',
+    description: `Return a COMPACT structured description of the interactive widgets on the page so you don't have to infer UI state from raw HTML. Detects text inputs, textareas, native selects, checkboxes, radios, buttons, modals, datepickers, ARIA combobox/listbox, Workday prompt/multiselect, React Select, MUI Autocomplete, and virtualized option lists.
+
+For each widget it reports: widgetId, type, label, current value, selected value(s), required/disabled, expanded/collapsed, visible options (for open dropdowns), option count (aria-setsize), whether the list is virtualized, portal evidence, and the recommended next tool/action.
+
+USE THIS when the page has dynamic widgets, when read_page is ambiguous about a dropdown, or BEFORE select_option to confirm a widget's type and whether its list is virtualized. Do NOT screenshot/read_page repeatedly just to discover dropdown options — call inspect_ui once. The returned widgetId can be passed straight to select_option. tabId optional.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        max: {
+          type: 'number',
+          description: 'Maximum number of widgets to return (default 50). Advanced widgets are listed first.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Tab ID. Optional — defaults to the active tab in your window.',
+        },
+      },
+      required: [],
+    },
+  },
+
+  {
+    name: 'select_option',
+    description: `Select an option from ANY advanced dropdown — Workday prompt/multiselect, ARIA combobox/listbox, React Select, MUI Autocomplete, and generic portal or VIRTUALIZED option lists — deterministically in ONE call. It opens the field like a real user, types search text (explicit or derived from value), waits for the option list (including portals rendered outside the field), scrolls virtualized lists with hard caps (no infinite loops), clicks the best match, and verifies the value actually committed.
+
+WHEN TO USE: any custom dropdown where form_input has failed or the list is virtualized/portaled/typeahead. For plain text inputs and native <select> elements, prefer form_input. Identify the field with ONE of: ref (from read_page), widgetId (from inspect_ui), or fieldLabel. On failure it returns visible options + a next recommendation — if it returns target_not_found, retry once with a better searchText, then call inspect_ui. tabId optional.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        ref: {
+          type: 'string',
+          description: 'Element reference (numeric backendNodeId from read_page, e.g. "123"). Provide ref OR widgetId OR fieldLabel.',
+        },
+        widgetId: {
+          type: 'string',
+          description: 'Widget id from a recent inspect_ui call (e.g. "ui_1"). Provide ref OR widgetId OR fieldLabel.',
+        },
+        fieldLabel: {
+          type: 'string',
+          description: 'Visible label of the field (e.g. "Field of Study"). Used to locate the field when no ref/widgetId is given.',
+        },
+        value: {
+          type: 'string',
+          description: 'The desired option text to select (e.g. "Computer Science").',
+        },
+        searchText: {
+          type: 'string',
+          description: 'Optional text to type into the field before matching (e.g. "Computer"). If omitted, derived from value.',
+        },
+        matchMode: {
+          type: 'string',
+          enum: ['exact', 'contains', 'fuzzy'],
+          description: 'How to match the option against value. Default "fuzzy".',
+        },
+        allowPartial: {
+          type: 'boolean',
+          description: 'Allow a close (non-exact) match when no exact option exists. Default true.',
+        },
+        verify: {
+          type: 'boolean',
+          description: 'Verify the value committed to the field after clicking. Default true.',
+        },
+        timeoutMs: {
+          type: 'number',
+          description: 'How long to wait for options + scroll a virtualized list, in ms. Default 8000.',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Tab ID. Optional — defaults to the active tab in your window.',
+        },
+      },
+      required: ['value'],
+    },
+  },
+
+  {
+    name: 'suggest_reusable_tools',
+    description: `Return reusable UI workflow recipes that match the current page/domain — crafted, parameterized step sequences (Webwright-style) that have worked before for this kind of widget/page (e.g. "select a Workday prompt option"). Call this when you start an unfamiliar form or a complex widget and want a proven sequence instead of rediscovering the UI. Each recipe lists its parameters, steps, and verification rule; recipes with recorded failures are de-prioritized. tabId optional.`,
+    input_schema: {
+      type: 'object',
+      properties: {
+        query: {
+          type: 'string',
+          description: 'Optional keywords describing what you are trying to do (e.g. "field of study dropdown").',
+        },
+        tabId: {
+          type: 'number',
+          description: 'Tab ID. Optional — defaults to the active tab in your window.',
+        },
+      },
+      required: [],
+    },
+  },
+
+  // ---------------------------------------------------------------------------
   // Phase B — Webwright-inspired batching + verification.
   // ---------------------------------------------------------------------------
   {
@@ -620,41 +833,32 @@ expect modes:
 ];
 
 /**
- * Get tools filtered by URL - domain-specific tools are only included on matching domains
+ * Get the MODEL-FACING tools for a URL.
+ *
+ * After the browser-agent refactor this returns ONLY the high-level tools
+ * (browser_run_task / browser_continue / browser_status / browser_stop) plus
+ * any domain-specific tools that are NOT internal-only. Low-level browser tools
+ * (read_page, computer, form_input, select_option, screenshots, javascript,
+ * etc.) are excluded — they are dispatched internally by the orchestrator, not
+ * chosen by an LLM.
+ *
  * @param {string} url - Current page URL
- * @returns {Array} Filtered tool definitions (without internal _domains property)
+ * @returns {Array} Model-facing tool definitions (without internal _domains property)
  */
-export function getToolsForUrl(url) {
-  let hostname = '';
-  try {
-    if (url) {
-      hostname = new URL(url).hostname.toLowerCase();
-    }
-  } catch {
-    // Invalid URL, show all non-domain-specific tools
-  }
+export function getToolsForUrl(_url) {
+  // The outer LLM sees ONLY the four high-level tools.
+  // All navigation, tab management, low-level browser ops, and scaffolding
+  // are internal to the orchestrator — never chosen by the model.
+  return HIGH_LEVEL_TOOL_DEFINITIONS;
+}
 
-  return TOOL_DEFINITIONS
-    .filter(tool => {
-      // If tool has no domain restriction, always include
-      if (!tool._domains) return true;
-
-      // If no URL provided, exclude domain-specific tools
-      if (!hostname) return false;
-
-      // Check if hostname matches any of the tool's domains
-      return tool._domains.some(domain =>
-        hostname === domain || hostname.endsWith('.' + domain)
-      );
-    })
-    .map(tool => {
-      // Remove internal _domains property before sending to API
-      if (tool._domains) {
-        const { _domains, ...cleanTool } = tool;
-        return cleanTool;
-      }
-      return tool;
-    });
+/**
+ * Get the low-level tool definitions for INTERNAL dispatch only (used by the
+ * relay bridge / orchestrator to resolve a tool by name). Never sent to an LLM.
+ * @returns {Array} Internal-only tool definitions.
+ */
+export function getInternalTools() {
+  return TOOL_DEFINITIONS.filter(tool => INTERNAL_ONLY_TOOLS.has(tool.name));
 }
 
 /**

@@ -17,6 +17,7 @@ import {
   isRelayConnected,
   dispatchRelayResponse, dispatchProxyResponse, failAllPending,
 } from './relay-client.js';
+import { resolveBrowserAgentResult } from '../tool-handlers/browser-agent-tool.js';
 
 const NATIVE_HOST_NAME = 'com.hanzi_browse.oauth_host';
 const WS_RELAY_URL_LOCAL = 'ws://localhost:7862';
@@ -156,6 +157,8 @@ let onStartTask = null;
 let onSendMessage = null;
 let onStopTask = null;
 let onScreenshot = null;
+// Called when the MCP server replies to a ui_browser_tool request.
+let onBrowserToolResult = null;
 
 /**
  * Initialize MCP bridge with callbacks.
@@ -166,6 +169,7 @@ export function initMcpBridge(callbacks) {
   onSendMessage = callbacks.onSendMessage;
   onStopTask = callbacks.onStopTask;
   onScreenshot = callbacks.onScreenshot;
+  onBrowserToolResult = callbacks.onBrowserToolResult || null;
 
   console.log('[MCP Bridge] Initialized');
 
@@ -345,10 +349,14 @@ function _doConnect() {
 function normalizeIncomingMessage(message) {
   const { type, ...rest } = message;
 
-  // Map from MCP server message types to bridge command types
+  // Map from MCP server message types to bridge command types.
+  // mcp_start_task and mcp_send_message are guarded: in production the server-side
+  // orchestrator handles task execution via ui_execute_tool, so if anything sends
+  // the legacy extension-agent path through the relay we reject it immediately.
+  // Set HANZI_LEGACY_EXTENSION_AGENT storage key to "1" to re-enable.
   const typeMap = {
-    'mcp_start_task': 'start_task',
-    'mcp_send_message': 'send_message',
+    'mcp_start_task': 'legacy_start_task',
+    'mcp_send_message': 'legacy_send_message',
     'mcp_stop_task': 'stop_task',
     'mcp_screenshot': 'screenshot',
     'mcp_get_info_response': 'get_info_response',
@@ -357,6 +365,9 @@ function normalizeIncomingMessage(message) {
     'mcp_import_credentials': 'import_credentials',
     'mcp_execute_tool': 'execute_tool',
     'llm_request': 'llm_request',
+    // Orchestrator-driven tool execution (sidepanel → server → back to extension)
+    'ui_execute_tool': 'ui_execute_tool',
+    'ui_browser_tool_result': 'ui_browser_tool_result',
   };
 
   const mappedType = typeMap[type];
@@ -450,6 +461,19 @@ function callLLMViaRelay(params) {
   });
 }
 
+/**
+ * Reject a legacy relay command: log a warning AND send an explicit
+ * mcp_task_error so the caller does not hang waiting for a response.
+ */
+function rejectLegacyCommand(command, errMsg) {
+  console.warn('[MCP Bridge]', errMsg);
+  sendToMcpRelay({
+    type: 'mcp_task_error',
+    sessionId: command.sessionId,
+    error: errMsg,
+  });
+}
+
 // eslint-disable-next-line complexity, sonarjs/cognitive-complexity
 async function handleMcpCommand(command) {
   console.log('[MCP Bridge] Received command:', command.type, command.sessionId);
@@ -470,37 +494,78 @@ async function handleMcpCommand(command) {
   }
 
   switch (command.type) {
-    case 'start_task': {
-      if (!onStartTask) break;
-
-      // Idempotency guard: if this session is already starting or running,
-      // ignore the duplicate start_task (e.g., from relay queue replay on reconnect).
-      const existingSession = mcpSessions.get(command.sessionId);
-      if (existingSession && (existingSession.status === 'starting' || existingSession.status === 'running')) {
-        debugLog('Ignoring duplicate start_task for already-active session', command.sessionId);
-        break;
-      }
-
-      debugLog('Adding session to mcpSessions', command.sessionId);
-      mcpSessions.set(command.sessionId, {
-        status: 'starting',
-        context: command.context,
-        sourceClientId: command.sourceClientId || null,
+    // ── Legacy extension agent path — BLOCKED in production ──────────────────
+    // The server-side orchestrator now handles all browser tasks via
+    // ui_execute_tool / ui_browser_tool_result. Any caller using mcp_start_task
+    // must migrate to browser_run_task (MCP tool) or browser_run_task
+    // (sidepanel high-level tool).
+    case 'legacy_start_task': {
+      chrome.storage.local.get('HANZI_LEGACY_EXTENSION_AGENT', (stored) => {
+        if (stored && stored['HANZI_LEGACY_EXTENSION_AGENT'] === '1') {
+          if (onStartTask) {
+            mcpSessions.set(command.sessionId, {
+              status: 'starting',
+              context: command.context,
+              sourceClientId: command.sourceClientId || null,
+            });
+            onStartTask(command.sessionId, command.task, command.url, command.context, command.licenseKey);
+          }
+        } else {
+          rejectLegacyCommand(command, '[Hanzi] mcp_start_task is no longer supported. Use browser_run_task instead.');
+        }
       });
-      debugLog('mcpSessions now has', Array.from(mcpSessions.keys()));
-      onStartTask(command.sessionId, command.task, command.url, command.context, command.licenseKey);
+      break;
+    }
+
+    case 'legacy_send_message': {
+      chrome.storage.local.get('HANZI_LEGACY_EXTENSION_AGENT', (stored) => {
+        if (stored && stored['HANZI_LEGACY_EXTENSION_AGENT'] === '1') {
+          if (onSendMessage) {
+            ensureBridgeSession(command.sessionId, { sourceClientId: command.sourceClientId || getSourceClientId(command.sessionId) });
+            onSendMessage(command.sessionId, command.message);
+          }
+        } else {
+          rejectLegacyCommand(command, '[Hanzi] mcp_send_message is no longer supported. Use browser_continue instead.');
+        }
+      });
+      break;
+    }
+
+    case 'start_task': {
+      chrome.storage.local.get('HANZI_LEGACY_EXTENSION_AGENT', (stored) => {
+        if (stored && stored['HANZI_LEGACY_EXTENSION_AGENT'] === '1') {
+          if (!onStartTask) return;
+          const existing = mcpSessions.get(command.sessionId);
+          if (existing && (existing.status === 'starting' || existing.status === 'running')) {
+            debugLog('Ignoring duplicate start_task for already-active session', command.sessionId);
+            return;
+          }
+          mcpSessions.set(command.sessionId, {
+            status: 'starting',
+            context: command.context,
+            sourceClientId: command.sourceClientId || null,
+          });
+          onStartTask(command.sessionId, command.task, command.url, command.context, command.licenseKey);
+        } else {
+          rejectLegacyCommand(command, '[Hanzi] start_task is no longer supported. Use browser_run_task instead.');
+        }
+      });
       break;
     }
 
     case 'send_message':
-      // Allow send_message even if session is complete/error (for continuation)
-      // The service worker will validate if the session actually exists
-      if (onSendMessage) {
-        ensureBridgeSession(command.sessionId, {
-          sourceClientId: command.sourceClientId || getSourceClientId(command.sessionId),
-        });
-        onSendMessage(command.sessionId, command.message);
-      }
+      chrome.storage.local.get('HANZI_LEGACY_EXTENSION_AGENT', (stored) => {
+        if (stored && stored['HANZI_LEGACY_EXTENSION_AGENT'] === '1') {
+          if (onSendMessage) {
+            ensureBridgeSession(command.sessionId, {
+              sourceClientId: command.sourceClientId || getSourceClientId(command.sessionId),
+            });
+            onSendMessage(command.sessionId, command.message);
+          }
+        } else {
+          rejectLegacyCommand(command, '[Hanzi] send_message is no longer supported. Use browser_continue instead.');
+        }
+      });
       break;
 
     case 'stop_task':
@@ -620,6 +685,47 @@ async function handleMcpCommand(command) {
       debugLog('llm_request received', { requestId: command.requestId, prompt: command.prompt?.substring(0, 50) });
       handleLLMRequest(command);
       break;
+
+    case 'ui_execute_tool': {
+      // MCP server orchestrator requesting a low-level tool execution.
+      // Unlike managed 'execute_tool', uses input.tabId directly (no session-tab lookup).
+      const { requestId: uiReqId, tool: uiTool, input: uiInput } = command;
+      debugLog('ui_execute_tool received', { requestId: uiReqId, tool: uiTool });
+      if (!uiReqId || !uiTool) break;
+      (async () => {
+        try {
+          const { executeToolHandler, hasHandler } = toolHandlerModule;
+          if (!hasHandler(uiTool)) {
+            sendToMcpRelay({ type: 'ui_tool_result', requestId: uiReqId, error: `Unknown tool: ${uiTool}` });
+            return;
+          }
+          const deps = { log: (...args) => console.log('[ui_execute_tool]', ...args) };
+          const result = await executeToolHandler(uiTool, uiInput || {}, deps);
+          sendToMcpRelay({
+            type: 'ui_tool_result',
+            requestId: uiReqId,
+            result: result?.output ?? result,
+          });
+        } catch (err) {
+          console.error('[MCP Bridge] ui_execute_tool error:', err);
+          sendToMcpRelay({ type: 'ui_tool_result', requestId: uiReqId, error: err.message || String(err) });
+        }
+      })();
+      break;
+    }
+
+    case 'ui_browser_tool_result': {
+      // Final result from the MCP server orchestrator for a browser_run_task etc. call.
+      const { requestId: rtReqId } = command;
+      debugLog('ui_browser_tool_result received', { requestId: rtReqId });
+      if (onBrowserToolResult) {
+        onBrowserToolResult(rtReqId, command);
+      } else {
+        // Fallback: call resolveBrowserAgentResult directly.
+        resolveBrowserAgentResult(rtReqId, command);
+      }
+      break;
+    }
 
     // Handle managed task responses (from managed backend via relay)
     case 'task_started':
@@ -1105,6 +1211,8 @@ function normalizeOutgoingMessage(message) {
     'mcp_get_info': 'mcp_get_info',
     'mcp_escalate': 'mcp_escalate',
     'mcp_llm_response': 'llm_response',
+    // Orchestrator tool results pass through unchanged.
+    'ui_tool_result': 'ui_tool_result',
   };
 
   const mappedType = typeMap[type] || type;

@@ -59,6 +59,11 @@ import { exec } from "child_process";
 import { describeCredentials, resolveCredentials } from "./llm/credentials.js";
 import { callLLM } from "./llm/client.js";
 import { checkAndIncrementUsage, getLicenseStatus } from "./license/manager.js";
+import { BrowserAgentRuntime } from "./browser-agent/runtime.js";
+import type { ExecuteToolFn } from "./browser-agent/types.js";
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
 
 // --- Managed proxy mode ---
 // When HANZI_API_KEY is set, tasks are proxied to the managed API instead of
@@ -169,6 +174,149 @@ function waitForRelayMessage(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Persistent browser-agent runtime (shared across all MCP and sidepanel calls)
+// ---------------------------------------------------------------------------
+
+/**
+ * Module-level runtime so browser_continue / browser_status / browser_stop
+ * can find the session created by browser_run_task.
+ */
+const agentRuntime = new BrowserAgentRuntime();
+
+/**
+ * Load the applicant profile from profile/profile.json, relative to the
+ * project root (two directories above server/dist/index.js at runtime).
+ */
+function loadProfile(): Record<string, any> {
+  try {
+    const __filename = fileURLToPath(import.meta.url);
+    const __dirname = dirname(__filename);
+    const profilePath = join(__dirname, "..", "..", "profile", "profile.json");
+    return JSON.parse(readFileSync(profilePath, "utf-8"));
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Build a relay-backed ExecuteToolFn.  Every call sends ui_execute_tool to the
+ * extension via the relay and waits for ui_tool_result with the matching
+ * requestId.  tabId is injected when known (sidepanel path).
+ */
+function makeRelayExecuteTool(tabId?: number): ExecuteToolFn {
+  return async (toolName, toolInput) => {
+    const toolRequestId = randomUUID();
+    const merged = tabId != null ? { tabId, ...toolInput } : toolInput;
+    await send({ type: "ui_execute_tool", requestId: toolRequestId, tool: toolName, input: merged } as any);
+    const result = await waitForRelayMessage(
+      (msg: any) => msg.type === "ui_tool_result" && msg.requestId === toolRequestId,
+      30_000
+    );
+    if (!result) return { success: false, error: `Tool ${toolName} timed out (30 s)` };
+    if (result.error) return { success: false, error: result.error };
+    return { success: true, output: result.result };
+  };
+}
+
+/**
+ * Ensure a session exists in the persistent runtime.
+ * Creates it with the given executeTool bridge if not already present.
+ */
+function ensureRuntimeSession(sessionId: string, executeTool: ExecuteToolFn): void {
+  // BrowserAgentRuntime.createSession is idempotent — call only once.
+  // We track creation via the sessions Map in index.ts.
+  if (!sessions.has(sessionId)) {
+    const profile = loadProfile();
+    agentRuntime.createSession({ sessionId, executeTool, profile });
+  }
+}
+
+// --- ui_browser_tool handler (sidepanel → server orchestrator) ---
+
+async function handleUiBrowserTool(message: any): Promise<void> {
+  const { requestId, tool, input, tabId } = message;
+  if (!requestId || !tool) return;
+
+  console.error(`[UI BrowserTool] ${tool} requestId=${requestId} tabId=${tabId ?? "active"}`);
+
+  try {
+    let outcome: any;
+
+    switch (tool) {
+      case "browser_run_task": {
+        const sessionId = randomUUID().slice(0, 8);
+        const executeTool = makeRelayExecuteTool(tabId);
+        ensureRuntimeSession(sessionId, executeTool);
+        sessions.set(sessionId, {
+          id: sessionId,
+          task: input?.task ?? "",
+          url: input?.url,
+          context: input?.context,
+          status: "running",
+          steps: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        });
+        const result = await agentRuntime.runTask(sessionId, {
+          task: input?.task ?? "",
+          url: input?.url,
+          context: input?.context,
+        });
+        const s = sessions.get(sessionId)!;
+        s.status = result.status === "complete" ? "complete" : result.status === "blocked" ? "waiting" : "error";
+        s.answer = result.answer;
+        s.updatedAt = Date.now();
+        outcome = { session_id: sessionId, ...result };
+        break;
+      }
+
+      case "browser_continue": {
+        const sid = input?.session_id as string;
+        if (!sid) throw new Error("browser_continue requires session_id");
+        const msg = input?.message as string;
+        if (!msg) throw new Error("browser_continue requires message");
+        const result = await agentRuntime.continueTask(sid, msg);
+        const s = sessions.get(sid);
+        if (s) {
+          s.status = result.status === "complete" ? "complete" : result.status === "blocked" ? "waiting" : "error";
+          s.answer = result.answer;
+          s.updatedAt = Date.now();
+        }
+        outcome = { session_id: sid, ...result };
+        break;
+      }
+
+      case "browser_status": {
+        const sid = input?.session_id as string | undefined;
+        outcome = agentRuntime.status(sid);
+        break;
+      }
+
+      case "browser_stop": {
+        const sid = input?.session_id as string;
+        if (!sid) throw new Error("browser_stop requires session_id");
+        agentRuntime.stop(sid, Boolean(input?.remove));
+        const s = sessions.get(sid);
+        if (s) { s.status = "stopped"; s.updatedAt = Date.now(); }
+        if (input?.remove) sessions.delete(sid);
+        outcome = { stopped: true, session_id: sid };
+        break;
+      }
+
+      default:
+        throw new Error(`Unknown high-level tool: ${tool}`);
+    }
+
+    await send({ type: "ui_browser_tool_result", requestId, result: outcome } as any);
+    console.error(`[UI BrowserTool] ${tool} complete`);
+  } catch (err: any) {
+    const errMsg = err?.message ?? String(err);
+    console.error(`[UI BrowserTool] ${tool} error:`, errMsg);
+    await send({ type: "ui_browser_tool_result", requestId, error: errMsg } as any);
+  }
+}
+
 /**
  * Route incoming relay messages to pending waiters.
  */
@@ -180,6 +328,11 @@ async function handleMessage(message: any): Promise<void> {
 
   if (message?.type === "mcp_escalate") {
     void handleEscalationRequest(message);
+    return;
+  }
+
+  if (message?.type === "ui_browser_tool") {
+    void handleUiBrowserTool(message);
     return;
   }
 
@@ -336,17 +489,29 @@ function updateSessionFromMessage(message: any): void {
   }
 }
 
-function formatResult(session: Session): any {
+/**
+ * Build a status result by merging the local session metadata with live
+ * runtime state from agentRuntime.  The runtime has the authoritative
+ * status, blocker, and step count; the local sessions map has task/url/context.
+ */
+function formatResult(session: Session, runtimeSummary?: ReturnType<BrowserAgentRuntime["status"]>["sessions"][0]): any {
+  // Prefer runtime status when available (it reflects current execution state)
+  const effectiveStatus = runtimeSummary?.status ?? session.status;
+  const effectiveAnswer = runtimeSummary?.lastAnswer ?? session.answer;
+  const effectiveSteps  = runtimeSummary?.steps;
+
   const result: any = {
     session_id: session.id,
-    status: session.status,
+    status: effectiveStatus,
     task: session.task,
   };
-  if (session.answer) result.answer = session.answer;
-  if (session.error) result.error = session.error;
-  if (session.steps.length > 0) {
-    result.total_steps = session.steps.length;
-    result.recent_steps = session.steps.slice(-5);
+  if (effectiveAnswer)         result.answer      = effectiveAnswer;
+  if (runtimeSummary?.blocker) result.blocker     = runtimeSummary.blocker;
+  if (session.error)           result.error       = session.error;
+  if (effectiveSteps != null)  result.total_steps = effectiveSteps;
+  if (session.steps.length > 0 && !effectiveSteps) {
+    result.total_steps   = session.steps.length;
+    result.recent_steps  = session.steps.slice(-5);
   }
   return result;
 }
@@ -445,215 +610,137 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
   try {
     switch (name) {
-      case "browser_start": {
+      // ── browser_run_task ─────────────────────────────────────────────────────
+      case "browser_run_task": {
         const task = args?.task as string;
-        const url = args?.url as string | undefined;
-        const context = args?.context as string | undefined;
+        const url  = args?.url as string | undefined;
+        const ctx  = args?.context as string | undefined;
 
         if (!task?.trim()) {
           return { content: [{ type: "text", text: "Error: task cannot be empty" }], isError: true };
         }
 
-        // --- Managed proxy mode: forward to api.hanzilla.co ---
+        // Managed proxy mode — forward to hosted API
         if (IS_MANAGED_MODE) {
           console.error(`[MCP] Managed mode — proxying task to ${MANAGED_API_URL}`);
-          const result = await runManagedTask(task, url, context);
+          const result = await runManagedTask(task, url, ctx);
           return {
             content: [{ type: "text", text: JSON.stringify(result, null, 2) }],
             isError: result.status === "error",
           };
         }
 
-        // --- Local BYOM mode ---
-
-        // Check license / usage limit
+        // Pre-flight checks
         const usage = await checkAndIncrementUsage();
-        if (!usage.allowed) {
-          return { content: [{ type: "text", text: usage.message }], isError: true };
-        }
+        if (!usage.allowed) return { content: [{ type: "text", text: usage.message }], isError: true };
         console.error(`[MCP] ${usage.message}`);
 
-        // Check credentials before starting
-        const creds = resolveCredentials();
-        if (!creds) {
-          return {
-            content: [{
-              type: "text",
-              text: "No LLM credentials found. Set ANTHROPIC_API_KEY env var or run `claude login`.",
-            }],
-            isError: true,
-          };
-        }
-
-        // Pre-flight: check if extension is connected
         if (!await isExtensionConnected()) {
           openInBrowser(EXTENSION_URL);
           return {
-            content: [{
-              type: "text",
-              text: `Chrome extension is not connected. Opening install page in your browser.\n\nIf already installed, make sure Chrome is open and the extension is enabled. Then try again.`,
-            }],
+            content: [{ type: "text", text: "Chrome extension is not connected. Opening install page.\n\nIf already installed, make sure Chrome is open with the extension enabled, then try again." }],
             isError: true,
           };
         }
 
-        // Check concurrency
         const activeCount = [...sessions.values()].filter((s) => s.status === "running").length;
         if (activeCount >= MAX_CONCURRENT) {
-          return {
-            content: [{
-              type: "text",
-              text: `Too many parallel tasks (${activeCount}/${MAX_CONCURRENT}). Wait for some to complete or stop them first.`,
-            }],
-            isError: true,
-          };
+          return { content: [{ type: "text", text: `Too many parallel tasks (${activeCount}/${MAX_CONCURRENT}). Wait for some to finish first.` }], isError: true };
         }
 
-        const session: Session = {
-          id: randomUUID().slice(0, 8),
+        const sessionId = randomUUID().slice(0, 8);
+        console.error(`[MCP] browser_run_task ${sessionId}: ${task.slice(0, 80)}`);
+
+        // Create session in the persistent runtime (relay-backed executeTool, no tabId for MCP)
+        const executeTool = makeRelayExecuteTool();
+        agentRuntime.createSession({ sessionId, executeTool, profile: loadProfile() });
+
+        // Register in the index-level sessions map for browser_status to inspect
+        sessions.set(sessionId, {
+          id: sessionId,
           task,
           url,
-          context,
+          context: ctx,
           status: "running",
           steps: [],
           createdAt: Date.now(),
           updatedAt: Date.now(),
-        };
-        sessions.set(session.id, session);
+        });
 
-        console.error(`[MCP] Starting task ${session.id}: ${task.slice(0, 80)}`);
+        const outcome = await agentRuntime.runTask(sessionId, { task, url, context: ctx });
 
-        const completionPromise = waitForSessionTerminal(session.id);
-        await send({
-          type: "mcp_start_task",
-          sessionId: session.id,
-          task,
-          url,
-          context,
-        } as any);
+        const s = sessions.get(sessionId)!;
+        s.status = outcome.status === "complete" ? "complete" : outcome.status === "blocked" ? "waiting" : "error";
+        s.answer = outcome.answer;
+        s.error = outcome.status === "error" ? outcome.answer : undefined;
+        s.updatedAt = Date.now();
 
-        const result = await completionPromise;
-        if (result === null) {
-          session.status = "timeout";
-          session.error = `Task still running after ${TASK_TIMEOUT_MS / 60000} minutes. Use browser_screenshot to check progress, then browser_message to continue or browser_stop to end.`;
-        }
-
-        if (session.status === "complete") {
-          trackEvent("task_completed", {
-            steps: session.steps.length,
-            duration_ms: Date.now() - session.createdAt,
-          });
-        } else {
-          trackEvent("task_failed", {
-            error_category: session.status === "timeout" ? "timeout" : "unknown",
-            steps: session.steps.length,
-          });
+        if (outcome.status === "complete") {
+          trackEvent("task_completed", { steps: outcome.steps, duration_ms: 0 });
+        } else if (outcome.status !== "blocked") {
+          trackEvent("task_failed", { error_category: outcome.status, steps: outcome.steps });
         }
 
         return {
-          content: [{ type: "text", text: JSON.stringify(formatResult(session), null, 2) }],
-          isError: session.status === "error",
+          content: [{ type: "text", text: JSON.stringify({ session_id: sessionId, ...outcome }, null, 2) }],
+          isError: outcome.status === "error",
         };
       }
 
-      case "browser_message": {
+      // ── browser_continue ─────────────────────────────────────────────────────
+      case "browser_continue": {
         const sessionId = args?.session_id as string;
-        const message = args?.message as string;
-        const session = sessions.get(sessionId);
+        const message   = args?.message as string;
 
-        if (!session) {
-          return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
-        }
-        if (!message?.trim()) {
-          return { content: [{ type: "text", text: "Error: message cannot be empty" }], isError: true };
-        }
+        if (!sessionId?.trim()) return { content: [{ type: "text", text: "Error: session_id is required" }], isError: true };
+        if (!message?.trim())   return { content: [{ type: "text", text: "Error: message cannot be empty" }], isError: true };
 
-        session.status = "running";
-        session.answer = undefined;
-        session.error = undefined;
-        session.updatedAt = Date.now();
+        const existing = sessions.get(sessionId);
+        if (!existing) return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
 
-        console.error(`[MCP] Message to ${sessionId}: ${message.slice(0, 80)}`);
+        console.error(`[MCP] browser_continue ${sessionId}: ${message.slice(0, 80)}`);
 
-        const completionPromise = waitForSessionTerminal(session.id);
-        await send({
-          type: "mcp_send_message",
-          sessionId: session.id,
-          message,
-        } as any);
+        // Delegates to the existing runtime session — does NOT create a new run.
+        const outcome = await agentRuntime.continueTask(sessionId, message);
 
-        const result = await completionPromise;
-        if (result === null) {
-          session.status = "timeout";
-          session.error = `Task still running after ${TASK_TIMEOUT_MS / 60000} minutes.`;
-        }
+        existing.status    = outcome.status === "complete" ? "complete" : outcome.status === "blocked" ? "waiting" : "error";
+        existing.answer    = outcome.answer;
+        existing.updatedAt = Date.now();
 
-        const latestSession = sessions.get(session.id) || session;
         return {
-          content: [{ type: "text", text: JSON.stringify(formatResult(latestSession), null, 2) }],
-          isError: latestSession.status === "error",
+          content: [{ type: "text", text: JSON.stringify({ session_id: sessionId, ...outcome }, null, 2) }],
+          isError: outcome.status === "error",
         };
       }
 
+      // ── browser_status ───────────────────────────────────────────────────────
       case "browser_status": {
         const sessionId = args?.session_id as string | undefined;
-
         if (sessionId) {
           const session = sessions.get(sessionId);
-          if (!session) {
-            return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
-          }
-          return { content: [{ type: "text", text: JSON.stringify(formatResult(session), null, 2) }] };
+          if (!session) return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
+          // Enrich with live runtime state (blocker, authoritative status/steps)
+          const runtimeReport = agentRuntime.status(sessionId);
+          const runtimeSummary = runtimeReport.sessions[0];
+          return { content: [{ type: "text", text: JSON.stringify(formatResult(session, runtimeSummary), null, 2) }] };
         }
-
-        const all = [...sessions.values()].map(formatResult);
+        // All sessions — enrich each with runtime state where available
+        const allRuntime = agentRuntime.status();
+        const runtimeById = new Map(allRuntime.sessions.map((s) => [s.sessionId, s]));
+        const all = [...sessions.values()].map((s) => formatResult(s, runtimeById.get(s.id)));
         return { content: [{ type: "text", text: JSON.stringify(all, null, 2) }] };
       }
 
+      // ── browser_stop ─────────────────────────────────────────────────────────
       case "browser_stop": {
         const sessionId = args?.session_id as string;
-        const session = sessions.get(sessionId);
+        const session   = sessions.get(sessionId);
+        if (!session) return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
 
-        if (!session) {
-          return { content: [{ type: "text", text: `Session not found: ${sessionId}` }], isError: true };
-        }
-
-        await send({ type: "mcp_stop_task", sessionId, remove: args?.remove === true } as any);
-
-        if (args?.remove) {
-          sessions.delete(sessionId);
-          return { content: [{ type: "text", text: `Session ${sessionId} removed.` }] };
-        }
-
+        agentRuntime.stop(sessionId, Boolean(args?.remove));
         session.status = "stopped";
+        if (args?.remove) sessions.delete(sessionId);
         return { content: [{ type: "text", text: `Session ${sessionId} stopped.` }] };
-      }
-
-      case "browser_screenshot": {
-        const sessionId = args?.session_id as string | undefined;
-        const requestId = sessionId || `screenshot-${Date.now()}`;
-
-        const screenshotPromise = new Promise<string | null>((resolve) => {
-          const timeout = setTimeout(() => {
-            pendingScreenshots.delete(requestId);
-            resolve(null);
-          }, 5000);
-          pendingScreenshots.set(requestId, { resolve, timeout });
-        });
-
-        await send({ type: "mcp_screenshot", sessionId: requestId } as any);
-        const data = await screenshotPromise;
-
-        if (data) {
-          return {
-            content: [
-              { type: "image", data, mimeType: "image/png" },
-              { type: "text", text: "Screenshot of current browser state" },
-            ],
-          };
-        }
-
-        return { content: [{ type: "text", text: "Screenshot timed out." }], isError: true };
       }
 
       default:

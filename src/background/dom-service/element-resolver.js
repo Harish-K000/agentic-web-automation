@@ -237,22 +237,87 @@ export function createElementResolver(sendCommand) {
    * cleanly, `backendNodeId` equals the input. When the self-heal path
    * kicked in, `backendNodeId` is the freshly-discovered id.
    *
+   * Supports three ref formats:
+   *   - Pure integer (CDP backendNodeId from read_page)
+   *   - CSS selector string (from javascript_tool DOM extraction, e.g. '[data-hanzi-id="5"]')
+   *   - Legacy ref_N strings (WeakRef content-script path, handled by self-heal)
+   *
    * @returns {Promise<{objectId: string, backendNodeId: number, healed: boolean}>}
    */
   async function resolveNodeFull(tabId, backendNodeId) {
+    const refStr = String(backendNodeId);
+    const refNum = Number(refStr);
+
+    // ── CSS selector path (refs from javascript_tool DOM extraction) ─────────
+    // Any ref that is not a plain integer is treated as a CSS selector.
+    // Shadow DOM: if the plain document.querySelector misses the element (it
+    // lives inside a closed or open shadow root), we walk shadow roots using
+    // chrome.dom.openOrClosedShadowRoot() when available (extension context),
+    // then fall back to element.shadowRoot for open shadows.
+    if (!Number.isFinite(refNum) || !Number.isInteger(refNum) || refStr.trim() === '') {
+      const selectorExpr = `(function() {
+        var sel = ${JSON.stringify(refStr)};
+        // 1. Light DOM
+        var el = document.querySelector(sel);
+        if (el) return el;
+        // 2. Shadow DOM traversal (up to 4 levels)
+        function getSR(e) {
+          try {
+            if (typeof chrome !== 'undefined' && chrome.dom && chrome.dom.openOrClosedShadowRoot)
+              return chrome.dom.openOrClosedShadowRoot(e);
+          } catch {}
+          return e.shadowRoot || null;
+        }
+        function searchShadow(root, depth) {
+          if (depth > 4) return null;
+          var hosts = root.querySelectorAll('*');
+          for (var i = 0; i < hosts.length; i++) {
+            var sr = getSR(hosts[i]);
+            if (!sr) continue;
+            try { var found = sr.querySelector(sel); if (found) return found; } catch {}
+            var deep = searchShadow(sr, depth + 1);
+            if (deep) return deep;
+          }
+          return null;
+        }
+        return searchShadow(document, 0);
+      })()`;
+
+      let evalResult;
+      try {
+        evalResult = await sendCommand(tabId, 'Runtime.evaluate', {
+          expression: selectorExpr,
+          returnByValue: false,
+        });
+      } catch {
+        throw new Error(`CSS selector ref "${refStr}" evaluation failed`);
+      }
+      if (!evalResult?.result?.objectId) {
+        throw new Error(`CSS selector "${refStr}" matched no element (including shadow DOM)`);
+      }
+      const objectId = evalResult.result.objectId;
+      let freshBackendId;
+      try {
+        const desc = await sendCommand(tabId, 'DOM.describeNode', { objectId });
+        freshBackendId = desc?.node?.backendNodeId;
+      } catch { /* ignore */ }
+      return { objectId, backendNodeId: freshBackendId ?? 0, healed: false };
+    }
+
+    // ── CDP backendNodeId path ───────────────────────────────────────────────
     try {
-      const result = await sendCommand(tabId, 'DOM.resolveNode', { backendNodeId });
+      const result = await sendCommand(tabId, 'DOM.resolveNode', { backendNodeId: refNum });
       if (result?.object?.objectId) {
-        return { objectId: result.object.objectId, backendNodeId, healed: false };
+        return { objectId: result.object.objectId, backendNodeId: refNum, healed: false };
       }
     } catch {
       // Fall through to self-heal.
     }
-    const healed = await _attemptSelfHeal(tabId, backendNodeId);
+    const healed = await _attemptSelfHeal(tabId, refNum);
     if (healed) {
       return { objectId: healed.objectId, backendNodeId: healed.backendNodeId, healed: true };
     }
-    throw new Error(`Could not resolve element ${backendNodeId} — it may have been removed from the page`);
+    throw new Error(`Could not resolve element ${refNum} — it may have been removed from the page`);
   }
 
   /**
@@ -308,17 +373,61 @@ export function createElementResolver(sendCommand) {
     }
 
     // Get the box model for accurate coordinates
+    let centerX, centerY;
     try {
       const box = await sendCommand(tabId, 'DOM.getBoxModel', { backendNodeId: effId });
       if (box?.model?.content) {
         // content quad: [x1,y1, x2,y2, x3,y3, x4,y4]
         const quad = box.model.content;
-        const x = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
-        const y = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
-        return { x, y };
+        centerX = (quad[0] + quad[2] + quad[4] + quad[6]) / 4;
+        centerY = (quad[1] + quad[3] + quad[5] + quad[7]) / 4;
       }
     } catch {
       // Fallback: use getBoundingClientRect via JS
+    }
+
+    // ── Actionability check: is the element covered by an overlay? ────────
+    // If another element at the target coordinates is NOT the target or a
+    // descendant, the target is occluded. Return a structured blocker so the
+    // orchestrator can handle the overlay first instead of clicking behind it.
+    if (centerX !== undefined && centerY !== undefined) {
+      try {
+        const coverCheck = await sendCommand(tabId, 'Runtime.evaluate', {
+          expression: `(function() {
+            var x = ${centerX}, y = ${centerY};
+            var top = document.elementFromPoint(x, y);
+            if (!top) return { covered: false };
+            // Walk the target's ancestors to see if top is inside target
+            // (we don't have a direct handle to compare, so use data-hanzi-id)
+            // For now just check if a modal/dialog/overlay is in the z-stack
+            var node = top;
+            while (node && node !== document.body) {
+              var role = node.getAttribute && node.getAttribute('role');
+              var aid  = node.getAttribute && (node.getAttribute('data-automation-id') || '');
+              if (role === 'dialog' || role === 'alertdialog' || role === 'menu' ||
+                  role === 'listbox' || /modal|overlay|taskOverlay/i.test(aid) ||
+                  node.getAttribute('data-popper-placement') ||
+                  node.getAttribute('data-behavior-click-outside-close')) {
+                return { covered: true, overlayType: role || 'overlay', overlayId: aid };
+              }
+              node = node.parentElement;
+            }
+            return { covered: false };
+          })()`,
+          returnByValue: true,
+        });
+        const cv = coverCheck?.result?.value;
+        if (cv?.covered) {
+          const err = new Error(`Element is covered by an overlay (${cv.overlayType || 'unknown'}). The runtime must handle the overlay first.`);
+          err.covered = true;
+          err.overlayType = cv.overlayType;
+          throw err;
+        }
+      } catch (e) {
+        if (e.covered) throw e; // re-throw actionability failure
+        // Ignore other errors from the cover check — don't block the click
+      }
+      return { x: centerX, y: centerY };
     }
 
     // Fallback: getBoundingClientRect via the already-resolved objectId so we

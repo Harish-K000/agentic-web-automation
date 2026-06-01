@@ -190,6 +190,9 @@ export async function refreshClaudeToken(
 /**
  * Resolve credentials in priority order.
  * Returns the first valid credential source found.
+ * 
+ * Note: AWS Bedrock credentials (AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY)
+ * are handled separately in client.ts via isBedrockConfigured().
  */
 export function resolveCredentials(): CredentialSource | null {
   // 1. ANTHROPIC_API_KEY env var
@@ -220,12 +223,33 @@ export function resolveCredentials(): CredentialSource | null {
 }
 
 /**
+ * Check if AWS Bedrock credentials are configured (bearer token OR IAM keys).
+ */
+export function isAWSBedrockConfigured(): boolean {
+  return !!(
+    process.env.AWS_BEARER_TOKEN_BEDROCK ||
+    (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY)
+  );
+}
+
+/**
  * Get a human-readable description of the credential source found.
+ * Never prints token or secret values.
  */
 export function describeCredentials(): string {
+  const region = process.env.AWS_REGION || "us-east-1";
+  if (process.env.AWS_BEARER_TOKEN_BEDROCK) {
+    return `Found Bedrock bearer token (region: ${region})`;
+  }
+  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) {
+    return process.env.AWS_SESSION_TOKEN
+      ? `Found AWS Bedrock credentials with session token (region: ${region})`
+      : `Found AWS Bedrock credentials (region: ${region})`;
+  }
+
   const source = resolveCredentials();
   if (!source) {
-    return "No credentials found. Set ANTHROPIC_API_KEY or run `claude login`";
+    return "No credentials found. Set ANTHROPIC_API_KEY, AWS_ACCESS_KEY_ID+AWS_SECRET_ACCESS_KEY, or run `claude login`";
   }
   switch (source.type) {
     case "api_key":

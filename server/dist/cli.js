@@ -19,6 +19,7 @@ import { join } from 'path';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
 import { WebSocketClient } from './ipc/websocket-client.js';
+import { BrowserAgentRuntime } from './browser-agent/runtime.js';
 import { writeSessionStatus, readSessionStatus, appendSessionLog, listSessions, deleteSessionFiles, getSessionLogPath, getSessionScreenshotPath, } from './cli/session-files.js';
 import { buildScreenshotPayload, buildStatusPayload, buildStopPayload, buildTaskCompletePayload, buildTaskErrorPayload, } from './cli/json-output.js';
 // Parse command line arguments
@@ -30,6 +31,45 @@ let connection;
 let pendingResolve = null;
 let activeSessionId = null;
 let pendingScreenshotResolve = null;
+// ── Orchestrator support ─────────────────────────────────────────────────────
+// Pending waiters for ui_tool_result responses (CLI orchestrator path)
+const pendingToolWaiters = new Map();
+// Module-level runtime — created once per CLI process
+const cliRuntime = new BrowserAgentRuntime();
+/** Build an ExecuteToolFn that routes tool calls through the relay. */
+function makeCliExecuteTool() {
+    return async (toolName, toolInput) => {
+        const requestId = randomUUID();
+        await connection.send({ type: 'ui_execute_tool', requestId, tool: toolName, input: toolInput });
+        const msg = await new Promise((resolve) => {
+            const timeout = setTimeout(() => {
+                pendingToolWaiters.delete(requestId);
+                resolve({ error: `Tool ${toolName} timed out (30 s)` });
+            }, 30_000);
+            pendingToolWaiters.set(requestId, (m) => {
+                clearTimeout(timeout);
+                pendingToolWaiters.delete(requestId);
+                resolve(m);
+            });
+        });
+        if (msg.error)
+            return { success: false, error: String(msg.error) };
+        return { success: true, output: msg.result };
+    };
+}
+/** Load applicant profile from project root profile/profile.json. */
+function loadCliProfile() {
+    try {
+        const __filename = fileURLToPath(import.meta.url);
+        const __dir = dirname(__filename);
+        // dist/cli.js → dist/ → server/ → project root
+        const profilePath = join(__dir, '..', '..', 'profile', 'profile.json');
+        return JSON.parse(readFileSync(profilePath, 'utf-8'));
+    }
+    catch {
+        return {};
+    }
+}
 async function initConnection() {
     if (connection?.isConnected())
         return;
@@ -43,6 +83,14 @@ async function initConnection() {
     console.error('[CLI] Connected to WebSocket relay');
 }
 function handleMessage(message) {
+    // Route ui_tool_result to the CLI orchestrator (before sessionId guard)
+    if (message.type === 'ui_tool_result' && message.requestId) {
+        const waiter = pendingToolWaiters.get(message.requestId);
+        if (waiter) {
+            waiter(message);
+            return;
+        }
+    }
     const { type, sessionId, ...data } = message;
     if (!sessionId)
         return;
@@ -168,23 +216,43 @@ async function cmdStart() {
         url,
         context,
     });
-    await connection.send({
-        type: 'mcp_start_task',
-        sessionId,
-        task,
-        url,
-        context,
-    });
     if (!jsonOutput) {
         console.log(`\n[CLI] Session: ${sessionId}`);
         console.log(`  Status: ~/.hanzi-browse/sessions/${sessionId}.json`);
         console.log(`  Logs:   ~/.hanzi-browse/sessions/${sessionId}.log`);
-        console.log(`  Skills: run \`hanzi-browser skills\` for optimized workflows (e.g. LinkedIn prospecting)`);
-        console.log('\nWaiting for completion...\n');
+        console.log('\nRunning orchestrator...\n');
     }
-    // Block until task completes
-    await waitForTaskCompletion();
-    disconnectAndExit(0);
+    // Run task through server-side orchestrator (relay-backed executeTool)
+    const executeTool = makeCliExecuteTool();
+    cliRuntime.createSession({ sessionId, executeTool, profile: loadCliProfile() });
+    const outcome = await cliRuntime.runTask(sessionId, { task, url, context });
+    writeSessionStatus(sessionId, {
+        status: outcome.status === 'complete' ? 'complete' : outcome.status === 'error' ? 'error' : 'stopped',
+        result: outcome.answer,
+    });
+    appendSessionLog(sessionId, `[${outcome.status.toUpperCase()}] ${outcome.answer}`);
+    if (jsonOutput) {
+        if (outcome.status === 'complete') {
+            console.log(JSON.stringify(buildTaskCompletePayload(sessionId, outcome.answer)));
+        }
+        else {
+            console.log(JSON.stringify(buildTaskErrorPayload(sessionId, outcome.answer)));
+        }
+    }
+    else if (outcome.status === 'complete') {
+        console.log(`\n[CLI] Task completed.`);
+        console.log(outcome.answer);
+    }
+    else if (outcome.status === 'blocked') {
+        console.log(`\n[CLI] Task blocked — user input required.`);
+        if (outcome.blocker)
+            console.log(`  Blocker: ${outcome.blocker.message}`);
+        console.log(`  Run: hanzi-browser message ${sessionId} "your answer"`);
+    }
+    else {
+        console.error(`\n[CLI] Task ended with status "${outcome.status}": ${outcome.answer}`);
+    }
+    disconnectAndExit(outcome.status === 'error' ? 1 : 0);
 }
 function cmdStatus() {
     const sessionId = args[1]?.startsWith('--') ? undefined : args[1];
@@ -220,14 +288,57 @@ async function cmdMessage() {
         console.error('Usage: hanzi-browser message <session_id> "message"');
         process.exit(1);
     }
+    const sessionFile = readSessionStatus(sessionId);
+    if (!sessionFile) {
+        console.error(`Session not found: ${sessionId}`);
+        process.exit(1);
+    }
     activeSessionId = sessionId;
     await initConnection();
-    await connection.send({ type: 'mcp_send_message', sessionId, message });
     appendSessionLog(sessionId, `[USER] ${message}`);
-    console.log(`Message sent to session ${sessionId}`);
-    console.log('Waiting for completion...\n');
-    await waitForTaskCompletion();
-    disconnectAndExit(0);
+    if (!jsonOutput) {
+        console.log(`[CLI] Continuing session ${sessionId} with user guidance...`);
+        console.log(`  Message: ${message.substring(0, 80)}`);
+    }
+    // Re-create session in fresh runtime with the original task context
+    const executeTool = makeCliExecuteTool();
+    cliRuntime.createSession({ sessionId, executeTool, profile: loadCliProfile() });
+    // Run with original task + user guidance (orchestrator re-reads current page state)
+    const combinedTask = sessionFile.task
+        ? `${sessionFile.task}\n\nUser guidance: ${message}`
+        : message;
+    const outcome = await cliRuntime.runTask(sessionId, {
+        task: combinedTask,
+        url: sessionFile.url,
+        context: sessionFile.context,
+    });
+    writeSessionStatus(sessionId, {
+        status: outcome.status === 'complete' ? 'complete' : outcome.status === 'error' ? 'error' : 'stopped',
+        result: outcome.answer,
+    });
+    appendSessionLog(sessionId, `[${outcome.status.toUpperCase()}] ${outcome.answer}`);
+    if (jsonOutput) {
+        if (outcome.status === 'complete') {
+            console.log(JSON.stringify(buildTaskCompletePayload(sessionId, outcome.answer)));
+        }
+        else {
+            console.log(JSON.stringify(buildTaskErrorPayload(sessionId, outcome.answer)));
+        }
+    }
+    else if (outcome.status === 'complete') {
+        console.log(`\n[CLI] Task completed.`);
+        console.log(outcome.answer);
+    }
+    else if (outcome.status === 'blocked') {
+        console.log(`\n[CLI] Task blocked again.`);
+        if (outcome.blocker)
+            console.log(`  Blocker: ${outcome.blocker.message}`);
+        console.log(`  Run: hanzi-browser message ${sessionId} "your answer"`);
+    }
+    else {
+        console.error(`\n[CLI] Task ended with status "${outcome.status}": ${outcome.answer}`);
+    }
+    disconnectAndExit(outcome.status === 'error' ? 1 : 0);
 }
 function cmdLogs() {
     const sessionId = args[1];

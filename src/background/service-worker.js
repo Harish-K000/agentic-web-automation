@@ -500,7 +500,8 @@ async function executeTool(toolName, toolInput, sessionTabGroupId = null, mcpSes
   // tabs_close is excluded — it always requires an explicit tabId
   const tabTools = ['computer', 'read_page', 'find', 'form_input', 'get_page_text',
                     'javascript_tool', 'file_upload', 'read_console_messages', 'read_network_requests',
-                    'resize_window', 'solve_captcha', 'navigate', 'verify_action'];
+                    'resize_window', 'solve_captcha', 'navigate', 'verify_action',
+                    'inspect_ui', 'select_option', 'suggest_reusable_tools'];
   if (!toolInput.tabId && tabTools.includes(toolName)) {
     // navigate can work on restricted tabs (chrome://, about:) since it changes the URL
     const allowRestricted = toolName === 'navigate';
@@ -584,6 +585,9 @@ async function executeTool(toolName, toolInput, sessionTabGroupId = null, mcpSes
       // it requires so each inner call hits the same validation path.
       executeTool,
       sessionTabGroupId,
+      // Passed to browser_run_task / browser_continue etc. so the server-side
+      // orchestrator can target the correct Chrome tab for tool execution.
+      currentTabId: tabId || null,
     };
     return await executeToolHandler(toolName, toolInput, deps);
   }
@@ -1194,6 +1198,10 @@ ${mcpSession.context}</system-reminder>`,
   let mcpMessagesInjected = mcpSession ? mcpSession.messages.length : 0;
   pruneExpiredCheckpoints().catch(() => {});
 
+  // Guard against endless no-tool-progress loops (model asks for info repeatedly
+  // instead of using browser tools). Resets to 0 whenever tools are actually used.
+  let consecutiveNoToolTurns = 0;
+
   while (steps < maxSteps) {
     // Check if this run was cancelled
     if (isRunCancelled()) {
@@ -1393,7 +1401,7 @@ ${mcpSession.context}</system-reminder>`,
         });
         messages.push({
           role: 'user',
-          content: `<system-reminder>The previous model request timed out before any browser tool ran. Do not restart the application. Continue from the live tab immediately: call read_page or tabs_context, then take the next action.</system-reminder>`,
+          content: `<system-reminder>The previous model request timed out before any browser-agent tool completed. Continue by calling browser_status to inspect the current session, browser_continue to resume a blocked session, or browser_run_task to start or retry the task. Do not call low-level browser tools.</system-reminder>`,
         });
         streamedText = '';
         response = await callOnce();
@@ -1423,7 +1431,9 @@ ${mcpSession.context}</system-reminder>`,
       }
       throw error; // Re-throw other errors
     }
-    messages.push({ role: 'assistant', content: response.content });
+    const assistantMessage = { role: 'assistant', content: response.content };
+    if (response._rawGeminiParts) assistantMessage._rawGeminiParts = response._rawGeminiParts;
+    messages.push(assistantMessage);
 
     const toolUses = response.content.filter(b => b.type === 'tool_use');
 
@@ -1450,20 +1460,43 @@ ${mcpSession.context}</system-reminder>`,
           };
         }
 
+        // Hard guard: if the model emits end_turn with no browser tools on 2
+        // consecutive turns it is stuck in a reasoning/asking loop (e.g. asking
+        // for profile info after a failed browser_status, or looping after an
+        // MCP disconnection). Stop immediately instead of burning more API calls.
+        consecutiveNoToolTurns++;
+        if (consecutiveNoToolTurns >= 2) {
+          const lastText = textBlock ? textBlock.text : '';
+          await taskLog('MEMORY', `NO_TOOL_PROGRESS guard: ${consecutiveNoToolTurns} consecutive end_turn with no browser tools — stopping`);
+          return {
+            success: false,
+            blocked: true,
+            blockerCode: 'NO_TOOL_PROGRESS',
+            message: 'The model did not use browser tools and made no browser progress. Ensure the MCP server is running (npx hanzi-browse) and retry.',
+            lastAssistantMessage: lastText,
+            messages,
+            steps,
+          };
+        }
+
         const jobFlow = isLikelyJobApplicationContext(messages, currentTabUrl);
         await taskLog('MEMORY', `end_turn without tools at step ${steps}, auto-continuing (until user stops or max steps)`);
 
-        const genericNudge = `You ended your turn without calling any tools. This session keeps running until the user clicks **Stop** in the UI (or the max-steps limit is reached).
+        // Both nudges reference ONLY the four model-facing browser-agent tools.
+        // Low-level tools (read_page, computer, form_input, navigate, file_upload,
+        // tabs_context) must NOT appear here — they are not part of the model's
+        // tool surface.
+        const genericNudge = `You ended your turn without calling any browser-agent tools. Continue the task using one of:
+- **browser_run_task** — start or continue a browser automation task
+- **browser_continue** — provide guidance to a blocked session
+- **browser_status** — inspect the state of an existing session
+- **browser_stop** — end a session explicitly
 
-**Do this now:** Use tools to move forward. Call **read_page** or **tabs_context** to see the current page, then take the next action (**computer**, **form_input**, **navigate**, **file_upload**, etc.). After each navigation or major UI change, **read_page** again before deciding.
+Do not ask the user for profile data repeatedly. If required fields are missing from the profile, return a single structured blocker naming the missing fields instead of looping.`;
 
-Do not declare the task "complete" or refuse further tool calls — the user will stop you when they are done.`;
+        const jobNudge = `You ended your turn without using browser-agent tools. This application run continues until the user clicks **Stop** — do not stop on your own.
 
-        const jobNudge = `You ended your turn without using tools. This application run continues until the user clicks **Stop** — do not stop on your own.
-
-Take the next action to progress the job application. If you are unsure of the current page state, call read_page first. Otherwise proceed directly with form_input, computer, file_upload, or navigate as needed.
-
-Stay on the employer ATS tab unless the workflow explicitly requires switching.`;
+Progress the job application by calling **browser_run_task** or **browser_continue**. Do not ask the user for personal data (name, email, phone) if a profile is already configured — check the task context. If required profile fields are genuinely absent, return one structured blocker instead of asking repeatedly.`;
 
         messages.push({ role: 'user', content: jobFlow ? jobNudge : genericNudge });
         continue;
@@ -1471,6 +1504,8 @@ Stay on the employer ATS tab unless the workflow explicitly requires switching.`
       continue;
     }
 
+    // Tools are being used — reset the no-tool-progress streak.
+    consecutiveNoToolTurns = 0;
     const toolResults = [];
     for (const toolUse of toolUses) {
       if (isRunCancelled()) {
@@ -1540,6 +1575,35 @@ Stay on the employer ATS tab unless the workflow explicitly requires switching.`
         objectResult: summarizeToolResultForDebugLog(objectForLog),
         error: isError ? (typeof result === 'string' ? result : result.error) : null
       });
+
+      // MCP / relay infrastructure failure — never feed back to the LLM for
+      // reasoning. Stop immediately with a structured blocker so the caller
+      // can surface "start the server and retry" without burning more API calls.
+      {
+        const errStr = String(result?.error || (typeof result === 'string' ? result : '') || '');
+        const outStr = String(typeof result?.output === 'string' ? result.output : '');
+        const isMcpDisconnected =
+          errStr.includes('MCP server is not connected') ||
+          errStr.includes('MCP server not connected') ||
+          outStr.includes('MCP server not connected');
+        if (isMcpDisconnected) {
+          for (const tu of toolUses) {
+            if (!toolResults.find(r => r.tool_use_id === tu.id)) {
+              toolResults.push({ type: 'tool_result', tool_use_id: tu.id, content: 'Infrastructure stop: MCP server disconnected.' });
+            }
+          }
+          messages.push({ role: 'user', content: toolResults });
+          await taskLog('MEMORY', 'MCP_SERVER_NOT_CONNECTED: stopping immediately — start server with npx hanzi-browse and retry');
+          return {
+            success: false,
+            blocked: true,
+            blockerCode: 'MCP_SERVER_NOT_CONNECTED',
+            message: 'MCP server is not connected. Start the local server with `npx hanzi-browse`, then retry.',
+            messages,
+            steps,
+          };
+        }
+      }
 
       if (isRunCancelled()) {
         // Add stub results for remaining unresolved tool_uses
@@ -1677,7 +1741,7 @@ Stay on the employer ATS tab unless the workflow explicitly requires switching.`
       await taskLog('LOOP_DETECTED', `Action repeated ${loop.count}x: ${loop.key}`);
       toolResults.push({
         type: 'text',
-        text: `<system-reminder>Loop detected: you have repeated the same action ${loop.count} times (${loop.key}). It is not working. STOP this approach. Choose ONE: (a) call escalate with what you have tried, (b) try a fundamentally different approach (different tool, different selector, keyboard navigation), or (c) if you are clicking Apply/Apply Now repeatedly, call tabs_context — a new tab probably already opened. Do NOT repeat this action again.</system-reminder>`,
+        text: `<system-reminder>Loop detected: the same action has failed ${loop.count} times (${loop.key}). Stop repeating it. Use browser_status to inspect the session. If blocked, call browser_continue with new semantic guidance such as "resolve the active overlay first", "choose a different visible candidate", or "stop and report the blocker". Do not repeat the failing action.</system-reminder>`,
       });
     }
 
@@ -1688,7 +1752,7 @@ Stay on the employer ATS tab unless the workflow explicitly requires switching.`
       await taskLog('LOOP_DETECTED', `Stuck on same URL for ${sameUrlStreak} turns: ${currentTabUrl}`);
       toolResults.push({
         type: 'text',
-        text: `<system-reminder>You have spent ${sameUrlStreak} turns on the same URL with no navigation. You are likely blocked by a modal/dialog/overlay you have not handled, or clicking an element behind it. Take a screenshot now (read_page with screenshot=true) to SEE the overlay. If a dialog like "Did you apply?" is present, click its button (e.g. "Yes, I applied") to dismiss it before doing anything else. Do NOT keep clicking the page behind the overlay.</system-reminder>`,
+        text: `<system-reminder>The session has spent ${sameUrlStreak} turns on the same URL without progress. The runtime may be blocked by an overlay, modal, or uncommitted widget. Use browser_status to inspect the blocker, then browser_continue with semantic guidance such as "resolve the active overlay first" or "select the visible modal action". Do not request screenshots or low-level clicks directly.</system-reminder>`,
       });
     }
 
@@ -1782,15 +1846,28 @@ async function startTask(tabId, task, shouldAskBeforeActing = true, images = [],
     await detachDebugger();
     activeSessions.delete('ui-task');  // Mark UI session as inactive
     const userStopped = result.message === 'Task stopped by user';
-    uiSessionState.currentTask.status = (result.success || userStopped) ? 'completed' : 'failed';
+    // Runs blocked by MCP disconnection or a no-tool-progress loop must not
+    // be reported as "completed" — they are infrastructure failures or stuck
+    // loops. Only genuine success or an explicit user Stop counts as completed.
+    const isInfraBlocked = result.blocked === true;
+    uiSessionState.currentTask.status = isInfraBlocked
+      ? 'blocked'
+      : (result.success || userStopped) ? 'completed' : 'failed';
     uiSessionState.currentTask.result = result;
     uiSessionState.currentTask.endTime = new Date().toISOString();
 
-    // Log API call summary
+    // Log API call summary — message must reflect the actual final status so
+    // blocked/failed runs are not reported as "TASK COMPLETE" in the logs.
     const totalApiCalls = getApiCallCount();
-    await log('TASK', `📈 TASK COMPLETE - Total API calls: ${totalApiCalls}`, {
+    const _finalStatus = uiSessionState.currentTask.status;
+    const _taskLogLabel =
+      _finalStatus === 'completed' ? '📈 TASK COMPLETE' :
+      _finalStatus === 'blocked'   ? '🚫 TASK BLOCKED' :
+      _finalStatus === 'failed'    ? '❌ TASK FAILED'  :
+                                     '⏹ TASK STOPPED';
+    await log('TASK', `${_taskLogLabel} - Total API calls: ${totalApiCalls}`, {
       totalApiCalls,
-      status: uiSessionState.currentTask.status,
+      status: _finalStatus,
       turns: result.steps || 0,
     });
 

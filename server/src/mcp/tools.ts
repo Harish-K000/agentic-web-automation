@@ -13,38 +13,36 @@ import { fileURLToPath } from "url";
 
 export const TOOLS: Tool[] = [
   {
-    name: "browser_start",
-    description: `Start a browser automation task. Controls the user's real Chrome browser with their existing logins, cookies, and sessions.
+    name: "browser_run_task",
+    description: `Run a browser automation task. Controls the user's real Chrome browser with their existing logins, cookies, and sessions.
 
-An autonomous agent navigates, clicks, types, and fills forms. Blocks until complete or timeout (5 min). You can run multiple browser_start calls in parallel — each gets its own browser window.
+An autonomous runtime owns perception, planning, action, and verification — it navigates, clicks, types, and fills forms without you choosing low-level steps. Blocks until complete or timeout. You can run multiple calls in parallel.
 
 WHEN TO USE — only when you need a real browser and no other tool can do it:
 - Clicking, typing, filling forms, navigating menus, selecting dropdowns
-- Testing workflows: "sign up for an account and verify the welcome email arrives"
-- Posting or publishing: write a LinkedIn post, send a Slack message, submit a forum reply, post a tweet
-- Authenticated pages: read a Jira ticket, check GitHub PR status, pull data from an analytics dashboard, check order status — the user is already logged in
-- Dynamic / JS-rendered pages: SPAs, dashboards, infinite scroll — content that plain fetch can't reach
+- Job applications (Workday, Greenhouse, Lever) — the runtime is specifically hardened for these
+- Authenticated pages: read a Jira ticket, check GitHub PR status, pull data from an analytics dashboard
+- Dynamic / JS-rendered pages: SPAs, dashboards, infinite scroll
 - Multi-step tasks: "find flights from A to B, compare prices, and pick the cheapest"
 
 WHEN NOT TO USE — always prefer faster tools first:
-- If you have an API, MCP tool, or CLI command that can accomplish the task, use that instead. Browser automation is slower and should be a last resort.
+- If you have an API, MCP tool, or CLI command that can accomplish the task, use that instead
 - Factual or general knowledge questions — just answer directly
 - Web search — use built-in web search or a search MCP
 - Reading public/static pages — use a fetch, reader, or web scraping tool
 - GitHub, Jira, Slack, etc. — use their dedicated API or MCP tool if available
-- API requests — use curl or an HTTP tool
-- Code, files, or anything that doesn't need a browser
 
 Return statuses:
-- "complete" — task succeeded, result in "answer"
-- "error" — task failed. Call browser_screenshot to see the page, then browser_message to retry or browser_stop to clean up.
-- "timeout" — the 5-minute window elapsed but the task is still running in the browser. This is normal for long tasks. Call browser_screenshot to check progress, then browser_message to continue or browser_stop to end.`,
+- "complete" — task finished, result in "answer"
+- "blocked" — runtime needs clarification. Call browser_continue with the answer.
+- "error" — task failed
+- "timeout" — still running after timeout. Call browser_continue to resume.`,
     inputSchema: {
       type: "object",
       properties: {
         task: {
           type: "string",
-          description: "What you want done in the browser. Be specific: include the website, the goal, and any details that matter.",
+          description: "What you want done. Be specific: include the website, the goal, and any details that matter.",
         },
         url: {
           type: "string",
@@ -52,67 +50,51 @@ Return statuses:
         },
         context: {
           type: "string",
-          description: "All the information the agent might need: form field values, text to paste, tone/style preferences, credentials, choices to make.",
+          description: "All the information the runtime may need: form field values, credentials, choices, profile data, file paths.",
         },
       },
       required: ["task"],
     },
   },
   {
-    name: "browser_message",
-    description: `Send a follow-up message to a running or finished browser session. Blocks until the agent acts on it.
+    name: "browser_continue",
+    description: `Resume a browser session that returned "blocked" or "timeout". Sends a follow-up message to the running session.
 
 Use cases:
-- Correct or refine: "actually change the quantity to 3", "use the second address instead"
-- Continue after completion: "now click the Download button", "go to the next page and do the same thing"
-- Retry after error: "try again", "click the other link instead"
-
-The browser window is still open from the original browser_start call, so the agent picks up exactly where it left off.`,
+- Unblock: answer a question the runtime asked ("which option should I pick?")
+- Continue after timeout: the task is still running — send guidance to continue
+- Correct or refine: "actually use the second address instead"`,
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "Session ID from browser_start." },
-        message: { type: "string", description: "Follow-up instructions or answer to the agent's question." },
+        session_id: { type: "string", description: "Session ID from browser_run_task." },
+        message: { type: "string", description: "Answer to unblock the runtime, or continuation instructions." },
       },
       required: ["session_id", "message"],
     },
   },
   {
     name: "browser_status",
-    description: `Check the current status of browser sessions.
+    description: `Check the current status of one or all browser sessions.
 
-Returns session ID, status, task description, and the last 5 steps.`,
+Returns session ID, status (complete/blocked/running/error/stopped), task description, last answer, and any active blocker.`,
     inputSchema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "Check a specific session. If omitted, returns all running sessions." },
+        session_id: { type: "string", description: "Check a specific session. If omitted, returns all sessions." },
       },
     },
   },
   {
     name: "browser_stop",
-    description: `Stop a browser session. The agent stops but the browser window stays open so the user can review the result.
-
-Without "remove", the session can still be resumed later with browser_message. With "remove: true", the browser window closes and the session is permanently deleted.`,
+    description: `Stop a browser session. Without "remove" the session can still be resumed with browser_continue. With "remove: true" the session is permanently deleted.`,
     inputSchema: {
       type: "object",
       properties: {
         session_id: { type: "string", description: "Session to stop." },
-        remove: { type: "boolean", description: "If true, also close the browser window and delete session history." },
+        remove: { type: "boolean", description: "If true, delete the session record permanently." },
       },
       required: ["session_id"],
-    },
-  },
-  {
-    name: "browser_screenshot",
-    description: `Capture a screenshot of the current browser page. Returns a PNG image.
-
-Call this when browser_start returns "error" or times out — see what the agent was looking at.`,
-    inputSchema: {
-      type: "object",
-      properties: {
-        session_id: { type: "string", description: "Session to screenshot. If omitted, captures the currently active tab." },
-      },
     },
   },
 ];

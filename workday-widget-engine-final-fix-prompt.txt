@@ -1,0 +1,215 @@
+You are editing:
+
+D:\Code\Git\job_apply\job-auto-apply
+
+Goal:
+Close the remaining Workday widget-engine risks. The repo currently passes:
+
+- cmd /c npx tsc --noEmit
+- cmd /c npm test
+- cmd /c npm run build:server
+
+But three important behavioral risks remain:
+1. The hierarchical resolver clicks the Workday search button unconditionally after pressing Enter.
+2. The browser smoke fixture is still generic (#hier-trigger, Fruit/Orange), not a realistic Workday source picker (#source--source, Job Board/Indeed, virtualized list, transform layout).
+3. collectWidgetEvidence() should be fully defensive if page.evaluate() resolves undefined.
+
+Do not add old read_page fallback behavior. Do not create multi-fallback loops. Keep the architecture:
+collect evidence -> classify -> dispatch resolver -> bounded action -> verify commit -> learn/update schema -> structured blocker.
+
+Tasks:
+
+1. Make search-button fallback conditional
+
+File:
+server/src/local-runner/resolvers/hierarchical-select.ts
+
+Current problem:
+performSearch() does this:
+- fill desired value
+- press Enter if required
+- always click configured searchButtonSelectors
+
+That is not correct. It can double-submit Workday searches and cause stale option lists.
+
+Change it to this bounded sequence:
+
+fill/type desired value
+if requiresEnter:
+  press Enter
+wait for option state to appear/change
+if options did not appear/change:
+  click first visible stable search button selector
+  wait for option state to appear/change
+stop
+
+Requirements:
+- Do not retry forever.
+- Do not click the search button if Enter already populated/changed options.
+- Use Playwright locators/actionability.
+- Only use stable selectors.
+- Reuse the same helper for top-level search and submenu search.
+- Prefer waitForWidgetState() or a compact option-signature comparison.
+
+Suggested implementation shape:
+
+```ts
+async function optionSignature(page: Page, config: PlatformWidgetConfig): Promise<string> {
+  const options = await collectOptions(page, config);
+  return options.map(o => `${o.text}:${o.isParent ? "p" : "l"}`).join("|");
+}
+
+async function waitForOptionSignatureChange(
+  page: Page,
+  config: PlatformWidgetConfig,
+  before: string,
+  timeoutMs: number
+): Promise<boolean> {
+  return waitForWidgetState(
+    page,
+    async () => {
+      const after = await optionSignature(page, config);
+      return after.length > 0 && after !== before;
+    },
+    timeoutMs
+  );
+}
+```
+
+Then in performSearch():
+- capture beforeSignature
+- fill/type
+- press Enter if required
+- wait for signature change
+- if changed, return
+- otherwise click search button once
+- wait once more
+- return
+
+If no options existed before and options appear after Enter, that counts as success.
+
+2. Add realistic Workday browser fixture
+
+File:
+server/src/local-runner/__tests__/widget-engine.browser.test.ts
+
+Replace or extend the current generic hierarchical fixture. Keep the flat select test if useful, but add a Workday-specific test that actually validates the source dropdown behavior.
+
+The fixture must include:
+
+- input:
+  - id="source--source"
+  - data-automation-id="searchBox"
+  - data-uxi-widget-type="selectinput"
+- search button:
+  - data-automation-id="promptSearchButton"
+- overlay:
+  - data-automation-id="activeListContainer"
+  - role="listbox"
+- virtualized container:
+  - class ReactVirtualized__List
+- row layout:
+  - rows using style="transform: translate3d(...)"
+
+Top-level behavior:
+- clicking/focusing #source--source opens the overlay
+- initially no leaf is selectable
+- typing Indeed and pressing Enter OR clicking the search button shows parent folder:
+  - text Job Board
+  - data-uxi-multiselectlistitem-type="2"
+  - data-automation-id="promptOption"
+
+Parent behavior:
+- clicking Job Board hides the parent list and opens submenu
+- submenu exposes:
+  - data-automation-id="backButton"
+  - a visible search input, preferably still matching Workday selector behavior
+- submenu initially does not show Indeed
+
+Submenu search behavior:
+- typing Indeed and pressing Enter OR clicking search button reveals leaf:
+  - text Indeed
+  - data-uxi-multiselectlistitem-type="1"
+  - data-automation-id="promptOption"
+  - inside ReactVirtualized__List
+  - row has transform: translate3d(...)
+
+Commit behavior:
+- clicking Indeed closes overlay
+- selected value is verifiable through:
+  - data-automation-label="Indeed" or
+  - selected chip text
+
+Test:
+Call resolveHierarchicalSelect() with:
+
+```ts
+fieldLocator: page.locator("#source--source")
+desiredValue: "Indeed"
+parentHints: ["Job Board"]
+config: workdayConfig
+intent: "howDidYouHear"
+```
+
+Assert:
+- result.ok === true
+- result.selectedText === "Indeed"
+- committed value is visible or data-automation-label is Indeed
+
+3. Add unit coverage for conditional search button
+
+File:
+server/src/local-runner/__tests__/widget-engine.test.ts
+or a new focused test file.
+
+Add tests proving:
+- When Enter causes options to appear/change, search button is not clicked.
+- When Enter does not change options, search button is clicked exactly once.
+- Submenu search uses the same conditional behavior.
+
+Use mocks. Do not require browser binaries for these tests.
+
+4. Make widget evidence fully defensive
+
+File:
+server/src/local-runner/widget-evidence.ts
+
+Current code now returns from page.evaluate(), but final mapping still assumes pageRaw.overlay exists.
+
+Normalize pageRaw before returning evidence:
+
+```ts
+const normalizedPageRaw = {
+  overlay: {
+    visible: pageRaw?.overlay?.visible ?? false,
+    role: pageRaw?.overlay?.role,
+    hasBackButton: pageRaw?.overlay?.hasBackButton ?? false,
+    mountedOptionCount: pageRaw?.overlay?.mountedOptionCount ?? 0,
+    ariaSetsize: pageRaw?.overlay?.ariaSetsize,
+    isReactVirtualized: pageRaw?.overlay?.isReactVirtualized ?? false,
+  },
+  optionSamples: pageRaw?.optionSamples ?? [],
+  hasSearchInput: pageRaw?.hasSearchInput ?? false,
+  hasSelectedValue: pageRaw?.hasSelectedValue ?? false,
+};
+```
+
+Then use normalizedPageRaw in the final WidgetEvidence.
+
+5. Verify
+
+Run from server/:
+
+```powershell
+cmd /c npx tsc --noEmit
+cmd /c npm test
+cmd /c npm run build:server
+```
+
+Acceptance criteria:
+- All three commands pass.
+- Search button is conditional, not unconditional.
+- Top-level and submenu search both use the same bounded search helper.
+- Browser test includes #source--source, Job Board, Indeed, ReactVirtualized__List, and translate3d.
+- collectWidgetEvidence() cannot crash if page evaluation returns undefined.
+- No old read_page fallback or fallback loop is introduced.

@@ -43,4 +43,11 @@ export const PROVIDERS = {
       { id: 'deepseek-v4-flash', name: 'DeepSeek V4 Flash' },
     ],
   },
+  gemini: {
+    name: 'Google AI Studio',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    models: [
+      { id: 'gemini-3-flash-preview', name: 'Gemini 3 Flash Preview (AI Studio)' },
+    ],
+  },
 };

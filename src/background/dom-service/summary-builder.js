@@ -263,6 +263,15 @@ function detectOpenDropdown(domText) {
   return typeof domText === 'string' && domText.includes('=== OPEN DROPDOWN');
 }
 
+function isGreenhouseUrl(url) {
+  try {
+    const hostname = new URL(url || '').hostname.toLowerCase();
+    return hostname === 'greenhouse.io' || hostname.endsWith('.greenhouse.io');
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Build the compact summary mode.
  *
@@ -291,7 +300,7 @@ export function buildSummary({ selectorMap, domText, stats, url, title, fingerpr
   if (fingerprint) lines.push(`FINGERPRINT: ${fingerprint}`);
   lines.push(`VIEWPORT: ${stats?.viewportWidth || '?'}x${stats?.viewportHeight || '?'} | INTERACTIVE: ${stats?.interactiveElements ?? selectorMap?.size ?? 0}`);
   if (hasModal) lines.push('STATE: active modal/dialog');
-  if (hasDropdown) lines.push('STATE: open dropdown — click an option ref to commit');
+  if (hasDropdown) lines.push('STATE: open dropdown — PREFER select_option({ ref|widgetId|fieldLabel, value }) to pick by text (handles virtualized/portaled lists); or click an option ref to commit manually. Run inspect_ui if the list looks virtualized or ambiguous.');
 
   if (errors.length > 0) {
     lines.push('');
@@ -314,6 +323,11 @@ export function buildSummary({ selectorMap, domText, stats, url, title, fingerpr
       lines.push(formatField(f));
     }
     if (fields.length > 40) lines.push(`  …and ${fields.length - 40} more fields (call read_page mode=full for the rest)`);
+  }
+
+  if (isGreenhouseUrl(url)) {
+    lines.push('');
+    lines.push('GREENHOUSE HINTS: React Select fields often show generic "Select..." refs; use nearby labels/questions from full DOM when labels are blank. Prefer form_input for these selects; it handles .select__control, closest-match options, and verification. Common answers: phone country=United States +1, work authorized=Yes, sponsorship=No, previous employee=No, source=LinkedIn/Job board, veteran=not protected, disability=No.');
   }
 
   if (buttons.length > 0) {
@@ -341,7 +355,7 @@ export function buildSummary({ selectorMap, domText, stats, url, title, fingerpr
   if (hasModal) {
     lines.push('  - Read or dismiss the open modal before anything else.');
   } else if (hasDropdown) {
-    lines.push('  - Click one of the option refs in the open dropdown to commit the selection.');
+    lines.push('  - Use select_option({ ref|widgetId|fieldLabel, value }) to choose by text (handles virtualized/portaled option lists and verifies the commit). Only click an option ref manually if select_option fails.');
   } else if (requiredMissing.length > 0) {
     lines.push(`  - Fill required field(s): ${requiredMissing.slice(0, 3).map((f) => `[${f.ref}] "${f.label || f.ref}"`).join(', ')}`);
   } else if (submitButtons.length > 0) {
@@ -414,6 +428,10 @@ export function buildFormSummary({ selectorMap, domText, url, fingerprint }) {
     lines.push('');
     lines.push(`MISSING REQUIRED (${missing.length}):`);
     for (const f of missing) lines.push(formatField(f));
+  }
+  if (isGreenhouseUrl(url) && missing.some((f) => !f.label || /^items selected$/i.test(f.label))) {
+    lines.push('');
+    lines.push('GREENHOUSE NOTE: blank/generic missing selects are usually React Select questions. Use read_page mode=full once, find the nearest label/question above the select, then fill by that ref with form_input.');
   }
   if (errors.length > 0) {
     lines.push('');

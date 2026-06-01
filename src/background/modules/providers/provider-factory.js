@@ -2,16 +2,17 @@
  * Provider Factory.
  *
  * Providers supported: AnthropicProvider (api.anthropic.com), BedrockProvider
- * (bedrock-runtime.{region}.amazonaws.com), and DeepSeekProvider (api.deepseek.com).
- * Routing is by URL match; default falls back to Anthropic. Anthropic and Bedrock share the
- * Anthropic Messages request shape; DeepSeek converts to/from the OpenAI shape internally.
+ * (bedrock-runtime.{region}.amazonaws.com), DeepSeekProvider (api.deepseek.com), and
+ * GeminiProvider (generativelanguage.googleapis.com). Routing is by URL match; default
+ * falls back to Anthropic.
  */
 
 import { AnthropicProvider } from './anthropic-provider.js';
 import { BedrockProvider } from './bedrock-provider.js';
 import { DeepSeekProvider } from './deepseek-provider.js';
+import { GeminiProvider } from './gemini-provider.js';
 
-const PROVIDERS = [BedrockProvider, DeepSeekProvider, AnthropicProvider];
+const PROVIDERS = [BedrockProvider, DeepSeekProvider, GeminiProvider, AnthropicProvider];
 
 export function createProvider(baseUrl, config) {
   for (const P of PROVIDERS) {

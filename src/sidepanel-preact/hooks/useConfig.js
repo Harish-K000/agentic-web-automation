@@ -45,9 +45,11 @@ export function useConfig() {
     const anthropic = PROVIDERS.anthropic;
     const bedrock = PROVIDERS.bedrock;
     const deepseek = PROVIDERS.deepseek;
+    const gemini = PROVIDERS.gemini;
     const anthropicKey = keys.anthropic;
     const bedrockKey = keys.bedrock;
     const deepseekKey = keys.deepseek;
+    const geminiKey = keys.gemini || keys.google;
 
     // Claude Pro/Max via `claude login`
     if (hasOAuth) {
@@ -100,6 +102,20 @@ export function useConfig() {
           modelId: model.id,
           baseUrl: deepseek.baseUrl,
           apiKey: deepseekKey,
+          authMethod: 'api_key',
+        });
+      }
+    }
+
+    // Google AI Studio (Gemini API)
+    if (geminiKey) {
+      for (const model of gemini.models) {
+        models.push({
+          name: model.name,
+          provider: 'gemini',
+          modelId: model.id,
+          baseUrl: gemini.baseUrl,
+          apiKey: geminiKey,
           authMethod: 'api_key',
         });
       }

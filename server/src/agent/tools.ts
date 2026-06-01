@@ -1,238 +1,121 @@
 /**
- * Tool definitions for server-side managed agent loop.
+ * Model-facing tool definitions.
  *
- * These mirror the extension's tool definitions but are used by the server
- * when driving the agent loop via Vertex AI. The extension receives
- * tool execution requests and returns results.
+ * After the browser-agent refactor, the LLM is exposed ONLY to high-level
+ * tools. The low-level browser tools (read_page, find, form_input, computer,
+ * inspect_ui, select_option, run_script, verify_action, javascript_tool, and
+ * screenshot tools) are NO LONGER model-facing — they are internal-only and
+ * owned by the browser-agent orchestrator/adapters in
+ * `server/src/browser-agent/`.
+ *
+ * Rationale: letting the model decide whether to call read_page / computer /
+ * select_option / screenshot caused infinite loops on overlays, portaled
+ * dropdowns, and virtualized lists. The orchestrator now owns perception,
+ * planning, action, and verification. The model only states intent.
+ *
+ * See server/src/browser-agent/runtime.ts for the implementation each tool
+ * maps to.
  */
 
 import type { Tool } from "../llm/client.js";
 
 export const AGENT_TOOLS: Tool[] = [
   {
-    name: "read_page",
-    description: `Read the current page in one of five modes. Default mode is "summary" — a compact ~1-2K view with the fields, buttons, errors, blocker, and next safe action. Use "full" only when you genuinely need the raw DOM tree. Refs only stay valid until the page changes — re-read after navigations.
+    name: "browser_run_task",
+    description: `Run a browser automation task. An internal runtime owns the real Chrome browser (with the user's logins) and autonomously perceives the page, plans semantic actions, executes them, and verifies the result. It is specifically hardened for job-application flows (Workday, Greenhouse, Lever) — overlays, portaled dropdowns, virtualized option lists, remote-search prompts, nested menus, and fuzzy option matching are all handled internally.
 
-Modes:
-- summary       (DEFAULT) page meta + fields + buttons + errors + blocker + next safe action.
-- actions                 interactive elements only ([ref] kind "label" state).
-- errors                  validation errors and invalid fields — after a failed submit.
-- form_summary            required-field fill state + submit button state.
-- full                    raw DOM tree (the previous default).
-- region                  subtree of a single ref (provide ref).
+You do NOT control clicks/typing/reading — just describe the task and provide context (profile data, answers). The runtime returns one of:
+  - "complete" — task finished; details in "answer".
+  - "blocked" — needs your input. "blocker" describes why (e.g. ambiguous dropdown match with candidates, missing profile value, sign-in required, final-submit confirmation). Call browser_continue with the answer.
+  - "max_steps" / "error" — could not finish.
 
-Screenshots are budgeted: <=2 per page-fingerprint and <=1 within ~1.5s.`,
+WHEN TO USE: filling and submitting job applications, navigating multi-step ATS wizards, any task on a real signed-in website.`,
     input_schema: {
       type: "object",
       properties: {
-        mode: {
+        task: {
           type: "string",
-          enum: ["summary", "actions", "errors", "form_summary", "full", "region"],
-          description: 'Output mode (default: "summary"). Use "full" only when summary/actions is insufficient.',
+          description: "What to accomplish, e.g. 'Apply to this Workday job using my profile'.",
         },
-        ref: {
-          type: "string",
-          description: 'Required when mode="region". The ref to scope output to.',
-        },
-        max_chars: {
-          type: "number",
-          description: 'Only applied to mode="full" or "region" (default: 20000).',
-        },
-        screenshot: {
-          type: "boolean",
-          description: "Include a screenshot. Subject to per-fingerprint budget.",
-        },
-      },
-      required: [],
-    },
-  },
-  {
-    name: "find",
-    description: `Find elements on the page using natural language. Can search by purpose (e.g., "search bar", "login button") or text content. Returns up to 20 matching elements with references.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        query: {
-          type: "string",
-          description: 'Natural language description of what to find (e.g., "search bar", "add to cart button")',
-        },
-      },
-      required: ["query"],
-    },
-  },
-  {
-    name: "form_input",
-    description: `Set values in ANY form element — text inputs, textareas, dropdowns, checkboxes, radio buttons, date pickers. For dropdowns, just pass the desired option text. ALWAYS prefer form_input over computer clicks for form fields.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        ref: {
-          type: "string",
-          description: 'Element reference from read_page (e.g., "42") or find tool (e.g., "ref_1")',
-        },
-        value: {
-          type: "string",
-          description: "The value to set.",
-        },
-      },
-      required: ["ref", "value"],
-    },
-  },
-  {
-    name: "computer",
-    description: `Use a mouse and keyboard to interact with a web browser, and take screenshots.
-* Click elements using their ref from read_page or find tools.
-* Take screenshots to see the current page state.
-* Scroll to see more content.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: [
-            "left_click", "right_click", "type", "screenshot", "wait",
-            "scroll", "key", "left_click_drag", "double_click", "triple_click",
-            "zoom", "scroll_to", "hover",
-          ],
-          description: "The action to perform.",
-        },
-        coordinate: {
-          type: "array",
-          items: { type: "number" },
-          description: "(x, y) pixel coordinates for click/scroll actions.",
-        },
-        text: {
-          type: "string",
-          description: "Text to type or key(s) to press.",
-        },
-        duration: {
-          type: "number",
-          description: "Seconds to wait (for wait action). Max 30.",
-        },
-        scroll_direction: {
-          type: "string",
-          enum: ["up", "down", "left", "right"],
-          description: "Direction to scroll.",
-        },
-        scroll_amount: {
-          type: "number",
-          description: "Number of scroll ticks (1-10).",
-        },
-        ref: {
-          type: "string",
-          description: "Element reference for click/scroll_to actions.",
-        },
-        region: {
-          type: "array",
-          items: { type: "number" },
-          description: "(x0, y0, x1, y1) region for zoom action.",
-        },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "navigate",
-    description: `Navigate to a URL, or go forward/back in browser history.`,
-    input_schema: {
-      type: "object",
-      properties: {
         url: {
           type: "string",
-          description: 'The URL to navigate to. Use "forward"/"back" for history navigation.',
+          description: "Starting URL (e.g. the job posting). Optional if already on the right page.",
+        },
+        context: {
+          type: "string",
+          description: "All information the runtime may need: profile field values, answers to screening questions, file paths for resume/cover letter, tone/preferences.",
         },
       },
-      required: ["url"],
+      required: ["task"],
     },
   },
   {
-    name: "get_page_text",
-    description: `Extract raw text content from the page, prioritizing article content. Ideal for reading text-heavy pages.`,
+    name: "browser_continue",
+    description: `Resume a blocked session by answering the runtime's question. Use this after browser_run_task (or a prior browser_continue) returns status "blocked" — the "blocker" field tells you what is needed (e.g. choose among ambiguous dropdown candidates, supply a missing field value, confirm a final submit). Your message is fed back into the runtime and it resumes from where it stopped.`,
     input_schema: {
       type: "object",
       properties: {
-        max_chars: {
-          type: "number",
-          description: "Maximum characters for output (default: 50000).",
+        session_id: {
+          type: "string",
+          description: "The session id returned by browser_run_task.",
+        },
+        message: {
+          type: "string",
+          description: "Your answer/guidance to unblock the runtime (e.g. the correct option, the missing value, 'yes, submit').",
+        },
+      },
+      required: ["session_id", "message"],
+    },
+  },
+  {
+    name: "browser_status",
+    description: `Check the status of one or all browser sessions. Returns each session's state (idle/running/complete/blocked/error/stopped), the last answer, any active blocker, and the step count. Call with no session_id to list all sessions.`,
+    input_schema: {
+      type: "object",
+      properties: {
+        session_id: {
+          type: "string",
+          description: "Optional. A specific session to inspect. Omit to list all sessions.",
         },
       },
       required: [],
     },
   },
   {
-    name: "javascript_tool",
-    description: `Execute JavaScript in the page context. Returns the result of the last expression. Do NOT use 'return' — just write the expression.`,
+    name: "browser_stop",
+    description: `Stop a running browser session and optionally remove it. Use this to cancel a task that is taking too long or that you no longer need.`,
     input_schema: {
       type: "object",
       properties: {
-        action: {
+        session_id: {
           type: "string",
-          description: "Must be 'javascript_exec'.",
+          description: "The session id to stop.",
         },
-        text: {
-          type: "string",
-          description: "JavaScript code to execute.",
+        remove: {
+          type: "boolean",
+          description: "If true, also delete the session record. Default false.",
         },
       },
-      required: ["action", "text"],
+      required: ["session_id"],
     },
   },
+];
+
+/**
+ * Developer-only tool — NOT included in AGENT_TOOLS by default. Surface it only
+ * behind a debug flag. Returns the internal orchestrator step trace for a
+ * session (perception snapshots, semantic actions, verification results).
+ */
+export const DEBUG_TOOLS: Tool[] = [
   {
-    name: "file_upload",
-    description: `Upload a file to a file input element on the page. Use this for resume/CV and cover letter uploads — NEVER click the file input directly. Resolves shadow DOM and iframes automatically.`,
+    name: "browser_debug_state",
+    description: `(Developer only) Return the internal step trace for a session: active-layer snapshots, the semantic actions the orchestrator chose, and verification results. Use only for debugging the runtime — not for normal task flow.`,
     input_schema: {
       type: "object",
       properties: {
-        ref: {
-          type: "string",
-          description: "Element reference for the file input from read_page.",
-        },
-        filePath: {
-          type: "string",
-          description: "Absolute or relative path to the file to upload.",
-        },
+        session_id: { type: "string", description: "The session id to inspect." },
       },
-      required: ["ref", "filePath"],
-    },
-  },
-  // Phase B — Webwright-inspired tools (mirrored in src/tools/definitions.js).
-  {
-    name: "run_script",
-    description: `Execute MULTIPLE action steps in ONE tool call. Prefer this whenever you have ≥3 form_input or click steps planned with no read_page between them. Each action is {tool, input} where tool ∈ {form_input, computer, file_upload, navigate}. Results are reported per-action.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        actions: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              tool: { type: "string" },
-              input: { type: "object" },
-            },
-            required: ["tool", "input"],
-          },
-        },
-        stopOnError: { type: "boolean" },
-      },
-      required: ["actions"],
-    },
-  },
-  {
-    name: "verify_action",
-    description: `Cheap CDP-based check that an action actually changed the page (URL changed, text appeared, ref disappeared, modal appeared). Use after Submit / Save and Continue / navigations instead of a full read_page when you only need yes/no.`,
-    input_schema: {
-      type: "object",
-      properties: {
-        expect: {
-          type: "string",
-          enum: ["navigated", "text-appeared", "ref-disappeared", "modal-present"],
-        },
-        hint: { type: "string" },
-        timeoutMs: { type: "number" },
-        tabId: { type: "number" },
-      },
-      required: ["expect"],
+      required: ["session_id"],
     },
   },
 ];

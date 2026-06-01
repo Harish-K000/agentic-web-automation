@@ -53,9 +53,17 @@ export declare function refreshClaudeToken(refreshToken: string): Promise<Claude
 /**
  * Resolve credentials in priority order.
  * Returns the first valid credential source found.
+ *
+ * Note: AWS Bedrock credentials (AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY)
+ * are handled separately in client.ts via isBedrockConfigured().
  */
 export declare function resolveCredentials(): CredentialSource | null;
 /**
+ * Check if AWS Bedrock credentials are configured (bearer token OR IAM keys).
+ */
+export declare function isAWSBedrockConfigured(): boolean;
+/**
  * Get a human-readable description of the credential source found.
+ * Never prints token or secret values.
  */
 export declare function describeCredentials(): string;

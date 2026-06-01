@@ -28,6 +28,15 @@ export interface AgentLoopParams {
     executeTool: (toolName: string, toolInput: Record<string, any>) => Promise<ToolResult>;
     onStep?: (step: StepUpdate) => void;
     onText?: (chunk: string) => void;
+    onUsage?: (usage: {
+        step: number;
+        inputTokens: number;
+        outputTokens: number;
+        apiCalls: number;
+        model?: string;
+    }) => void;
+    onPayload?: (event: Record<string, any>) => void;
+    onIssue?: (event: Record<string, any>) => void;
     maxSteps?: number;
     signal?: AbortSignal;
     /** Filesystem pattern store for auto-replay (optional — degrades gracefully if absent). */

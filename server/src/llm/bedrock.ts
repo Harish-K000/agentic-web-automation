@@ -1,14 +1,29 @@
 /**
- * AWS Bedrock Provider — Bearer Token Auth
+ * AWS Bedrock Provider — three auth modes
  *
- * Set BEDROCK_API_KEY to a "bedrock-api-key-{base64}" token (12hr temporary token).
- * Region is auto-extracted from the token. Model defaults to Nova Pro.
+ * A. Bedrock API key (bearer token) — modern, simplest:
+ *      AWS_BEARER_TOKEN_BEDROCK  (sent as `Authorization: Bearer <token>`)
+ *      AWS_REGION                (default us-east-1)
+ *      BEDROCK_MODEL             (default below)
+ *    NOTE: Bedrock API keys are REGION-SCOPED — AWS_REGION must match the
+ *    region where the key was generated. Short-term keys last up to 12h.
+ *    See https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+ *
+ * B. Temporary IAM credentials (STS):
+ *      AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY + AWS_SESSION_TOKEN
+ *
+ * C. Long-term IAM credentials:
+ *      AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY
+ *
+ * Region defaults to us-east-1 (AWS_REGION). Model defaults below (BEDROCK_MODEL);
+ * the local runner --model flag overrides it via callLLM(params.model).
  *
  * Usage:
- *   BEDROCK_API_KEY="bedrock-api-key-..." node dist/local-runner/cli.js --task ...
- *   BEDROCK_MODEL=amazon.nova-lite-v1:0  # optional override
+ *   AWS_BEARER_TOKEN_BEDROCK="..." AWS_REGION="us-east-1" node dist/cli.js
+ *   AWS_ACCESS_KEY_ID="AKIA..." AWS_SECRET_ACCESS_KEY="..." AWS_SESSION_TOKEN="..." npm run dev
  */
 
+import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
 import type {
   CallLLMParams,
   LLMResponse,
@@ -21,10 +36,7 @@ import type {
 import type { Capabilities } from "./capabilities.js";
 
 /**
- * Phase 7.6 — Bedrock capability flags. Nova Pro accepts images natively but
- * the adapter currently strips them via IMAGE_PLACEHOLDER (text-only path).
- * If the model is swapped to a vision-native one, flip `vision` to "native"
- * and stop stripping in convertToBedrock().
+ * Bedrock capability flags — Claude 3.5 Sonnet
  */
 export const BEDROCK_CAPABILITIES: Capabilities = {
   name: "bedrock",
@@ -39,28 +51,54 @@ export const BEDROCK_CAPABILITIES: Capabilities = {
   streamingText: false,
 };
 
-const DEFAULT_MODEL = "amazon.nova-pro-v1:0";
-const DEFAULT_MAX_TOKENS = 4096;
+const DEFAULT_MODEL = "qwen.qwen3-coder-next";
+const DEFAULT_MAX_TOKENS = 8192;
 const IMAGE_PLACEHOLDER = "[screenshot omitted]";
 
-export function isBedrockConfigured(): boolean {
-  return !!process.env.BEDROCK_API_KEY;
+export type BedrockAuthMode = "bearer" | "iam" | "none";
+
+/**
+ * Determine which Bedrock auth mode is configured.
+ * Bearer token takes precedence (it works without IAM env vars).
+ */
+export function getBedrockAuthMode(): BedrockAuthMode {
+  if (process.env.AWS_BEARER_TOKEN_BEDROCK) return "bearer";
+  if (process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY) return "iam";
+  return "none";
 }
 
-// ─── Extract region from bedrock-api-key-{base64} ────────────────────────────
+export function isBedrockConfigured(): boolean {
+  return getBedrockAuthMode() !== "none";
+}
 
-function extractRegion(apiKey: string): string {
-  try {
-    const b64 = apiKey.replace(/^bedrock-api-key-/, "");
-    const decoded = Buffer.from(b64, "base64").toString("utf8");
-    const url = new URL(decoded.startsWith("http") ? decoded : `https://${decoded}`);
-    const cred = url.searchParams.get("X-Amz-Credential") || "";
-    // AKID/YYYYMMDD/{region}/bedrock/aws4_request
-    const m = cred.match(/\/\d{8}\/([^/]+)\/bedrock\//);
-    return m ? m[1] : "us-east-1";
-  } catch {
-    return process.env.AWS_REGION || "us-east-1";
+export function getBedrockRegion(): string {
+  return process.env.AWS_REGION || "us-east-1";
+}
+
+export function getBedrockModel(override?: string): string {
+  return override || process.env.BEDROCK_MODEL || DEFAULT_MODEL;
+}
+
+/** Build the Bedrock runtime Converse endpoint URL for the bearer-token path. */
+export function buildBearerConverseUrl(region: string, model: string): string {
+  const r = region || "us-east-1";
+  return `https://bedrock-runtime.${r}.amazonaws.com/model/${encodeURIComponent(model)}/converse`;
+}
+
+/**
+ * Build IAM credentials object for the BedrockRuntimeClient. Includes
+ * sessionToken when AWS_SESSION_TOKEN is set (temporary / STS credentials).
+ */
+export function buildIamCredentials(): { accessKeyId: string; secretAccessKey: string; sessionToken?: string } {
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
+  if (!accessKeyId || !secretAccessKey) {
+    throw new Error("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY not set.");
   }
+  const sessionToken = process.env.AWS_SESSION_TOKEN;
+  return sessionToken
+    ? { accessKeyId, secretAccessKey, sessionToken }
+    : { accessKeyId, secretAccessKey };
 }
 
 // ─── Format conversion: Anthropic → Bedrock Converse ─────────────────────────
@@ -156,47 +194,17 @@ function convertMessages(messages: Message[]): any[] {
   return out;
 }
 
-// ─── Main call ────────────────────────────────────────────────────────────────
 
-export async function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse> {
-  const apiKey = process.env.BEDROCK_API_KEY;
-  if (!apiKey) throw new Error("BEDROCK_API_KEY not set.");
+// ─── Converse response parsing (shared across auth modes) ────────────────────
 
-  const {
-    messages,
-    system,
-    tools,
-    model = process.env.BEDROCK_MODEL || DEFAULT_MODEL,
-    maxTokens = DEFAULT_MAX_TOKENS,
-    signal,
-    onText,
-  } = params;
-
-  const region = extractRegion(apiKey);
-  const url = `https://bedrock-runtime.${region}.amazonaws.com/model/${encodeURIComponent(model)}/converse`;
-
-  const body = buildRequestBody(system, messages, tools, maxTokens);
-
-  const response = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
-    },
-    body: JSON.stringify(body),
-    signal,
-  } as any);
-
-  if (!response.ok) {
-    const err = await response.text().catch(() => "");
-    throw new Error(`Bedrock ${response.status}: ${err.slice(0, 300)}`);
-  }
-
-  const data = await response.json() as any;
-
-  // Parse Converse API response → Anthropic ContentBlock[]
+/** Parse a Bedrock Converse API response body → internal LLMResponse. */
+export function parseConverseResponse(
+  data: any,
+  model: string,
+  onText?: (chunk: string) => void
+): LLMResponse {
   const content: ContentBlock[] = [];
-  const output = data.output?.message?.content ?? [];
+  const output = data?.output?.message?.content ?? [];
 
   for (const block of output) {
     if (block.text) {
@@ -214,17 +222,144 @@ export async function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse
 
   if (content.length === 0) content.push({ type: "text", text: "" });
 
-  const stopReason = data.stopReason === "tool_use" ? "tool_use"
-    : data.stopReason === "max_tokens" ? "max_tokens"
-    : "end_turn";
+  const stopReason =
+    data?.stopReason === "tool_use"
+      ? "tool_use"
+      : data?.stopReason === "max_tokens"
+        ? "max_tokens"
+        : "end_turn";
 
   return {
     content,
     stop_reason: stopReason,
     usage: {
-      input_tokens: data.usage?.inputTokens ?? 0,
-      output_tokens: data.usage?.outputTokens ?? 0,
+      input_tokens: data?.usage?.inputTokens ?? 0,
+      output_tokens: data?.usage?.outputTokens ?? 0,
     },
     model,
   };
+}
+
+// ─── Bearer-token (Bedrock API key) path ─────────────────────────────────────
+
+type FetchLike = (url: string, init: any) => Promise<{
+  ok: boolean;
+  status: number;
+  statusText?: string;
+  text: () => Promise<string>;
+  json: () => Promise<any>;
+}>;
+
+/**
+ * Call Bedrock via the runtime Converse REST endpoint using a Bedrock API key
+ * (bearer token). No IAM env vars are required. The token is sent ONLY in the
+ * Authorization header and is never logged or included in error messages.
+ *
+ * `fetchImpl` is injectable for testing; defaults to global fetch.
+ */
+export async function callBedrockWithBearer(
+  params: CallLLMParams,
+  token: string,
+  fetchImpl?: FetchLike
+): Promise<LLMResponse> {
+  const doFetch = (fetchImpl ?? (globalThis.fetch as unknown as FetchLike));
+  const {
+    messages,
+    system,
+    tools,
+    model = getBedrockModel(),
+    maxTokens = DEFAULT_MAX_TOKENS,
+    signal,
+    onText,
+  } = params;
+
+  const region = getBedrockRegion();
+  const url = buildBearerConverseUrl(region, model);
+  const body = buildRequestBody(system, messages, tools, maxTokens);
+
+  try {
+    const res = await doFetch(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+
+    if (!res.ok) {
+      const text = await res.text().catch(() => "");
+      throw new Error(`Bedrock bearer call failed: HTTP ${res.status} ${res.statusText ?? ""} ${text}`.trim());
+    }
+
+    const data = await res.json();
+    return parseConverseResponse(data, model, onText);
+  } catch (err) {
+    // Never leak the bearer token in an error message.
+    const raw = err instanceof Error ? err.message : String(err);
+    throw new Error(redactToken(raw, token));
+  }
+}
+
+/** Defensively strip the token from any string before it surfaces in logs/errors. */
+function redactToken(s: string, token: string): string {
+  if (!token) return s;
+  return s.split(token).join("[REDACTED]");
+}
+
+// ─── Main entry: route by auth mode ──────────────────────────────────────────
+
+export async function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse> {
+  const mode = getBedrockAuthMode();
+
+  // A. Bedrock API key (bearer token).
+  if (mode === "bearer") {
+    return callBedrockWithBearer(params, process.env.AWS_BEARER_TOKEN_BEDROCK!);
+  }
+
+  // B/C. IAM credentials (with optional session token for temporary creds).
+  if (mode !== "iam") {
+    throw new Error(
+      "Bedrock not configured. Set AWS_BEARER_TOKEN_BEDROCK, or AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY."
+    );
+  }
+
+  const {
+    messages,
+    system,
+    tools,
+    model = getBedrockModel(),
+    maxTokens = DEFAULT_MAX_TOKENS,
+    onText,
+  } = params;
+
+  const region = getBedrockRegion();
+  const client = new BedrockRuntimeClient({
+    region,
+    credentials: buildIamCredentials(),
+  });
+
+  const body = buildRequestBody(system, messages, tools, maxTokens);
+
+  const command = new InvokeModelCommand({
+    modelId: model,
+    contentType: "application/json",
+    accept: "application/json",
+    body: JSON.stringify(body),
+  });
+
+  try {
+    const response = await client.send(command);
+    const data = JSON.parse(
+      typeof response.body === "string"
+        ? response.body
+        : new TextDecoder().decode(response.body)
+    ) as any;
+    return parseConverseResponse(data, model, onText);
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    throw new Error(`Bedrock call failed: ${errMsg}`);
+  }
 }

@@ -26,7 +26,20 @@ import { LocalBrowser } from "./browser.js";
 import { CdpSession, createOrAttachTarget } from "./cdp.js";
 import { LearningStore } from "./learning-store.js";
 import { PagePatternStore } from "./page-pattern-store.js";
-import { analyzeTurns, formatMetricsSummary, RunLogger } from "./run-logger.js";
+import { analyzeTurns, formatMetricsSummary, RunLogger, type UsageTotals } from "./run-logger.js";
+import {
+  runTaskWithEngine,
+  compareEngines,
+  type EngineName,
+} from "./engine-runner.js";
+import { createGmailVerifier } from "./gmail/email-verifier.js";
+import { parseMode } from "./recipe-types.js";
+import { runModeRouter } from "./mode-router.js";
+import { buildModeDeps } from "./mode-deps.js";
+import { Workspace } from "./workspace.js";
+import { resolveRouting, formatRouting } from "./model-router.js";
+import { RecipeStore } from "../browser-agent/recipes/store.js";
+import { isFinalSubmitAllowed } from "./safety-policy.js";
 
 function arg(name: string, fallback = ""): string {
   const idx = process.argv.indexOf(name);
@@ -35,6 +48,35 @@ function arg(name: string, fallback = ""): string {
 
 function has(name: string): boolean {
   return process.argv.includes(name);
+}
+
+const pendingLogWrites = new Set<Promise<void>>();
+
+function backgroundLog(promise: Promise<void>): void {
+  const tracked = promise.catch((err) => {
+    console.error(`[local-runner] log write failed: ${err.message}`);
+  }).finally(() => {
+    pendingLogWrites.delete(tracked);
+  });
+  pendingLogWrites.add(tracked);
+}
+
+async function flushBackgroundLogs(): Promise<void> {
+  await Promise.allSettled([...pendingLogWrites]);
+}
+
+function printLiveUsage(usage: UsageTotals & { toolCalls?: number; step?: number; model?: string }): void {
+  const total = usage.inputTokens + usage.outputTokens;
+  const parts = [
+    `api=${usage.apiCalls}`,
+    `in=${usage.inputTokens.toLocaleString()}`,
+    `out=${usage.outputTokens.toLocaleString()}`,
+    `total=${total.toLocaleString()}`,
+  ];
+  if (usage.toolCalls !== undefined) parts.push(`tools=${usage.toolCalls}`);
+  if (usage.step !== undefined) parts.push(`step=${usage.step}`);
+  if (usage.model) parts.push(`model=${usage.model}`);
+  console.error(`[local-runner] usage ${parts.join(" ")}`);
 }
 
 /** Load profile.json — returns empty object if not found (graceful degradation). */
@@ -146,6 +188,14 @@ async function main(): Promise<void> {
   const debugPort = Number(arg("--debug-port", "9222"));
   const maxSteps = Number(arg("--max-steps", "80"));
   const modelOverride = arg("--model") || undefined;
+  const engine = (arg("--engine", "cdp").toLowerCase() as EngineName);
+  const compare = has("--compare");
+  const mode = parseMode(arg("--mode"));
+  const recipesDir = resolve(arg("--recipes", join(process.cwd(), ".local-agent", "recipes")));
+  // --legacy-llm-runner opts back into the old LLM agent-loop path. The
+  // deterministic BrowserAgentRuntime orchestrator is the default.
+  const legacyLlmRunner = has("--legacy-llm-runner");
+  const useOrchestrator = !legacyLlmRunner;
   const runsDir = resolve(arg("--runs-dir", join(process.cwd(), "runs", "local-agent")));
   const learningPath = resolve(arg("--learning", LearningStore.defaultPath(process.cwd())));
   const profilePath = resolve(arg("--profile", join(process.cwd(), "profile", "profile.json")));
@@ -154,7 +204,7 @@ async function main(): Promise<void> {
 
   if (wantsHelp || !task.trim()) {
     console.log(`Usage:
-  node dist/local-runner/cli.js --task "apply to jobs" --url "https://jobright.ai/jobs/recommend"
+  node dist/local-runner/cli.js --task "apply to jobs" --url "https://..."
 
 Chrome setup (run once):
   chrome.exe --remote-debugging-port=9222 --user-data-dir="D:\\Code\\Git\\job_apply\\chrome-local-agent"
@@ -166,8 +216,171 @@ Options:
   --profile ./profile/profile.json   Path to applicant profile JSON
   --patterns ./patterns      Directory for page pattern files
   --runs-dir ./runs/local-agent
-  --learning ./.local-agent/learning.json`);
+  --learning ./.local-agent/learning.json
+  --mode auto|discover|recipe|repair|explore|orchestrator
+                             Run mode (default: auto). auto = recipe if a trusted
+                             recipe exists, else discover; recipe failure → repair;
+                             repair/discover failure → structured blocker.
+                             explore = Webwright-style sandboxed scratch discovery
+                             for unknown sites (synthesize → replay → save if verified).
+  --model <id>               Global model fallback. Role-specific env vars override
+                             it: LOCAL_RUNNER_ROUTER_MODEL, LOCAL_RUNNER_DISCOVERY_MODEL,
+                             LOCAL_RUNNER_REPAIR_MODEL, LOCAL_RUNNER_SOM_TEXT_MODEL,
+                             LOCAL_RUNNER_SOM_VISION_MODEL, LOCAL_RUNNER_FINAL_VISION_MODEL.
+  --recipes ./.local-agent/recipes   Directory for the recipe store
+  --engine cdp|playwright    Orchestrator engine (default: cdp). The model
+                             never sees this choice — it is purely internal.
+  --compare                  Run the SAME task with BOTH engines and print a
+                             concise side-by-side comparison (no secrets)
+  --legacy-llm-runner        Opt back into the old LLM agent-loop path. Not
+                             recommended; kept for regression comparison only.
+
+Gmail verification (OTP / magic-link):
+  Set GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD env vars (Gmail App Password).
+  Credentials are read only from env, never stored or logged.
+
+Amazon Bedrock (provider) — pick ONE auth mode:
+  Bedrock API key (bearer token; region-scoped — region must match the key):
+    $env:AWS_BEARER_TOKEN_BEDROCK="..."
+    $env:AWS_REGION="us-east-1"
+    $env:BEDROCK_MODEL="us.anthropic.claude-sonnet-4-6"
+  Temporary IAM credentials (STS):
+    $env:AWS_ACCESS_KEY_ID="..."
+    $env:AWS_SECRET_ACCESS_KEY="..."
+    $env:AWS_SESSION_TOKEN="..."
+  Long-term IAM credentials:
+    $env:AWS_ACCESS_KEY_ID="..."
+    $env:AWS_SECRET_ACCESS_KEY="..."
+  Tokens/secrets are read only from env, never stored or logged.`);
     process.exit(wantsHelp ? 0 : 1);
+  }
+
+  // ── Orchestrator engine path (default, deterministic BrowserAgentRuntime) ──
+  // Active unless --legacy-llm-runner is passed. The engine choice (cdp or
+  // playwright) is internal — the LLM never sees it. Gmail verification is
+  // enabled only when IMAP env credentials are present.
+  if (useOrchestrator) {
+    const profile = await loadProfile(profilePath);
+    const logger = new RunLogger(runsDir, task, url);
+    await logger.init();
+    console.error(`[local-runner] Run dir: ${logger.dir}`);
+    console.error(`[local-runner] Live status: ${join(logger.dir, "live.json")}`);
+    console.error(`[local-runner] Payload log: ${join(logger.dir, "payloads.jsonl")}`);
+    const emailVerifier = createGmailVerifier({
+      log: (line) => console.error(line), // already redacted by the client
+    });
+    if (emailVerifier) console.error("[local-runner] Gmail IMAP verification enabled (creds from env)");
+    let orchestratorToolCalls = 0;
+    const zeroUsage: UsageTotals = { inputTokens: 0, outputTokens: 0, apiCalls: 0 };
+    const liveHooks = {
+      onPayload: (event: Record<string, any>) => {
+        if (event.type === "tool_call") orchestratorToolCalls++;
+        backgroundLog(logger.recordPayload(event));
+      },
+      onIssue: (event: Record<string, any>) => backgroundLog(logger.recordIssue(event)),
+      onUsage: (usage: UsageTotals & { toolCalls?: number }) => {
+        backgroundLog(logger.updateLive({ usage, toolCalls: usage.toolCalls ?? orchestratorToolCalls }));
+        printLiveUsage(usage);
+      },
+      onStep: (step: any) => {
+        const phase = step.action?.type ? `${step.type}:${step.action.type}` : step.type;
+        backgroundLog(logger.updateLive({
+          step: step.step,
+          phase,
+          engine,
+          usage: zeroUsage,
+          toolCalls: orchestratorToolCalls,
+        }));
+        backgroundLog(logger.recordEvent({ type: "step", engine, ...step }));
+        console.error(`[local-runner] step ${step.step}: ${phase}`);
+      },
+    };
+
+    if (compare) {
+      console.error(`[local-runner] Comparison mode: cdp vs playwright on the SAME task`);
+      const { table } = await compareEngines({
+        task,
+        url,
+        context,
+        profile,
+        maxSteps,
+        emailVerifier,
+        debugPort,
+        screenshotSink: (b64) => logger.saveScreenshot(b64),
+        ...liveHooks,
+      });
+      console.error("\n=== ENGINE COMPARISON ===\n" + table + "\n");
+      await flushBackgroundLogs();
+      await logger.complete({ status: "complete", usage: zeroUsage, turns: [], analysis: { comparison: table, toolCalls: orchestratorToolCalls } });
+      console.log(table);
+      return;
+    }
+
+    // ── Mode router (auto / discover / recipe / repair) ──────────────────────
+    // "orchestrator" mode keeps the direct deterministic path below (comparison
+    // only). Every other mode runs the Webwright-style state machine with a
+    // per-run workspace and the recipe store.
+    if (mode !== "orchestrator") {
+      const workspace = new Workspace(logger.dir);
+      await workspace.init();
+      const recipeStore = new RecipeStore(recipesDir);
+      const allowFinalSubmit = isFinalSubmitAllowed(profile, context);
+      await workspace.updateLive({ mode, phase: "start", status: "running" });
+      console.error(`[local-runner] Mode: ${mode} (workspace: ${workspace.dir})`);
+      console.error(formatRouting(resolveRouting(modelOverride)));
+      if (allowFinalSubmit) console.error("[local-runner] Final submit ALLOWED (explicit permission)");
+
+      // Webwright-style final-run artifacts (execution log + critical-point
+      // screenshots + final_verification.json). Skipped for orchestrator mode.
+      const finalRun = await workspace.startFinalRun();
+      console.error(`[local-runner] Final run: ${finalRun.dir}`);
+
+      const { deps, close, finalize } = await buildModeDeps({
+        engine, task, url, context, profile, debugPort, maxSteps,
+        emailVerifier, allowFinalSubmit, model: modelOverride,
+        recipeStore, workspace, finalRun,
+        screenshotSink: (b64) => { void logger.saveScreenshot(b64); void workspace.saveScreenshot(b64); },
+      });
+
+      let modeResult;
+      try {
+        modeResult = await runModeRouter(mode, deps);
+        await finalize(); // DOM-first critical-point verification → final_verification.json
+      } finally {
+        await close();
+      }
+
+      await workspace.updateLive({ mode, phase: "done", status: modeResult.status, recipeId: modeResult.recipeId });
+      await flushBackgroundLogs();
+      await logger.complete({
+        status: modeResult.status,
+        usage: zeroUsage,
+        turns: [],
+        analysis: { mode, recipeId: modeResult.recipeId, blocker: modeResult.blocker, events: modeResult.events },
+      });
+      console.error(`[local-runner] mode ${mode} → ${modeResult.status}`);
+      console.log(JSON.stringify({ ...modeResult, runDir: logger.dir, workspace: workspace.dir }, null, 2));
+      return;
+    }
+
+    console.error(`[local-runner] Engine: ${engine} (orchestrator — comparison path)`);
+    const { outcome, metrics } = await runTaskWithEngine({
+      engine,
+      task,
+      url,
+      context,
+      profile,
+      maxSteps,
+      emailVerifier,
+      debugPort,
+      screenshotSink: (b64) => logger.saveScreenshot(b64),
+      ...liveHooks,
+    });
+    console.error(`[local-runner] ${engine} → ${outcome.status} in ${outcome.steps} steps`);
+    await flushBackgroundLogs();
+    await logger.complete({ status: outcome.status, usage: zeroUsage, turns: [], analysis: { metrics, toolCalls: orchestratorToolCalls } });
+    console.log(JSON.stringify({ engine, ...outcome, metrics, runDir: logger.dir }, null, 2));
+    return;
   }
 
   // Load profile + learning state + pattern store
@@ -217,6 +430,8 @@ Options:
   const logger = new RunLogger(runsDir, task, url);
   await logger.init();
   console.error(`[local-runner] Run dir: ${logger.dir}`);
+  console.error(`[local-runner] Live status: ${join(logger.dir, "live.json")}`);
+  console.error(`[local-runner] Payload log: ${join(logger.dir, "payloads.jsonl")}`);
   console.error(`[local-runner] Profile: ${profilePath}`);
   console.error(`[local-runner] Patterns: ${patternsDir}`);
 
@@ -239,6 +454,12 @@ Options:
     profile,
     previouslyCompleted,
     model: modelOverride,
+    onPayload: (event) => backgroundLog(logger.recordPayload(event)),
+    onIssue: (event) => backgroundLog(logger.recordIssue(event)),
+    onUsage: (usage) => {
+      backgroundLog(logger.updateLive({ step: usage.step, usage, model: usage.model }));
+      printLiveUsage(usage);
+    },
     onPageComplete: (info) => {
       completedThisRun.push(info);
       console.error(`[local-runner] ✓ Page complete: "${info.pageLabel}" fingerprint=${info.fingerprint}`);
@@ -250,11 +471,14 @@ Options:
       const extra = step.patternInfo
         ? ` [pattern: ${step.patternInfo.matched}/${step.patternInfo.steps} steps matched]`
         : "";
+      backgroundLog(logger.updateLive({ step: step.step, phase: step.status }));
+      backgroundLog(logger.recordEvent({ type: "legacy_step", ...step }));
       console.error(`[local-runner] step ${step.step}: ${step.status}${step.toolName ? ` ${step.toolName}` : ""}${extra}`);
     },
   });
 
   const analysis = analyzeTurns(result.turns || []);
+  await flushBackgroundLogs();
   await logger.complete({ status: result.status, model: result.model, usage: result.usage, turns: result.turns || [], analysis });
   await learning.recordRun({ runDir: logger.dir, status: result.status, task, url, turns: result.turns || [], analysis });
 

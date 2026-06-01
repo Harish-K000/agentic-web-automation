@@ -31,6 +31,12 @@ import type {
 } from "../llm/client.js";
 import { AGENT_TOOLS } from "./tools.js";
 import { buildSystemPrompt } from "./system-prompt.js";
+import {
+  createHighLevelContext,
+  isHighLevelBrowserTool,
+  handleHighLevelTool,
+  type HighLevelContext,
+} from "../browser-agent/integration.js";
 import { jsonrepair } from "jsonrepair";
 import {
   PagePatternStore,
@@ -48,6 +54,9 @@ export interface AgentLoopParams {
   executeTool: (toolName: string, toolInput: Record<string, any>) => Promise<ToolResult>;
   onStep?: (step: StepUpdate) => void;
   onText?: (chunk: string) => void;
+  onUsage?: (usage: { step: number; inputTokens: number; outputTokens: number; apiCalls: number; model?: string }) => void;
+  onPayload?: (event: Record<string, any>) => void;
+  onIssue?: (event: Record<string, any>) => void;
   maxSteps?: number;
   signal?: AbortSignal;
   /** Filesystem pattern store for auto-replay (optional — degrades gracefully if absent). */
@@ -197,8 +206,8 @@ async function attemptPatternReplay(
       `Auto-executed ${actions.length} steps from verified pattern. ${success ? "All critical steps succeeded." : `${failCount} step(s) had errors — verify the page state.`}`,
       `Results:\n${resultText.slice(0, 800)}`,
       success
-        ? "Page fill complete via pattern replay. Please verify with verify_action or read_page, then advance to the next page."
-        : "Partial pattern replay. Review the errors above and manually fill any failed fields.",
+        ? "Page fill complete via pattern replay. The runtime will refresh the active snapshot internally, then advance to the next page."
+        : "Partial pattern replay. The runtime will reopen the active overlay and retry any fields that did not commit.",
     ].join("\n");
 
     return { success, summary, matched: actions.length };
@@ -221,6 +230,9 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
     executeTool,
     onStep,
     onText,
+    onUsage,
+    onPayload,
+    onIssue,
     maxSteps = 50,
     signal,
     patternStore,
@@ -239,6 +251,15 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
   const turns: TurnLog[] = [];
   let totalUsage = { inputTokens: 0, outputTokens: 0, apiCalls: 0 };
   let lastModel: string | undefined;
+  const emitPayload = (event: Record<string, any>) => {
+    try { onPayload?.(event); } catch { /* logging must not affect automation */ }
+  };
+  const emitIssue = (event: Record<string, any>) => {
+    try { onIssue?.(event); } catch { /* logging must not affect automation */ }
+  };
+  const emitUsage = (step: number) => {
+    try { onUsage?.({ step, ...totalUsage, model: lastModel }); } catch { /* logging must not affect automation */ }
+  };
 
   // Phase 5: Loop detection
   const urlHistory: string[] = [];
@@ -266,6 +287,15 @@ export async function runAgentLoop(params: AgentLoopParams): Promise<AgentLoopRe
   let lastDomText = "";
   let lastDomFingerprint: string | null = null;
   let currentUrl = targetUrl || "";
+
+  // Browser-agent runtime context. When the model calls a high-level
+  // browser_* tool, it is routed to the orchestrator-owned runtime which uses
+  // the SAME low-level executeTool bridge internally.
+  const highLevelCtx: HighLevelContext = createHighLevelContext(
+    executeTool,
+    flattenProfile(profile),
+    `agent-${Date.now().toString(36)}`
+  );
 
   // Build initial user message
   let userMessage = task;
@@ -306,9 +336,18 @@ If the browser is already past them, continue from the current page.
     const messagesForCall = windowMessages(pruneOldScreenshots(messages, 2));
     let response: LLMResponse;
     try {
+      emitPayload({
+        type: "llm_request",
+        step,
+        model: model ?? "default",
+        system,
+        tools,
+        messages: messagesForCall,
+      });
       response = await callLLM({ messages: messagesForCall, system, tools, signal, onText, ...(model ? { model } : {}) });
     } catch (err: any) {
       console.error(`[AgentLoop] LLM call failed at step ${step}:`, err.message);
+      emitIssue({ type: "llm_error", step, message: err.message, stack: err.stack });
       return { status: "error", answer: `LLM call failed: ${err.message}`, steps: step, usage: totalUsage, model: lastModel, turns, completedPages: [...completedPages.values()] };
     }
 
@@ -316,6 +355,15 @@ If the browser is already past them, continue from the current page.
     totalUsage.inputTokens += response.usage?.input_tokens || 0;
     totalUsage.outputTokens += response.usage?.output_tokens || 0;
     if (response.model) lastModel = response.model;
+    emitPayload({
+      type: "llm_response",
+      step,
+      model: response.model,
+      usage: response.usage,
+      stopReason: response.stop_reason,
+      content: response.content,
+    });
+    emitUsage(step);
 
     const assistantMsg: any = { role: "assistant", content: response.content };
     if ((response as any)._rawGeminiParts) assistantMsg._rawGeminiParts = (response as any)._rawGeminiParts;
@@ -344,6 +392,7 @@ If the browser is already past them, continue from the current page.
     for (const toolUse of toolUseBlocks) {
       if (!allowedToolNames.has(toolUse.name)) {
         console.error(`[AgentLoop] LLM requested unknown tool: ${toolUse.name}`);
+        emitIssue({ type: "unknown_tool", step, toolName: toolUse.name, availableTools: [...allowedToolNames] });
         toolResults.push({
           type: "tool_result",
           tool_use_id: toolUse.id,
@@ -360,6 +409,14 @@ If the browser is already past them, continue from the current page.
       console.error(`[AgentLoop] Step ${step}: ${toolUse.name}(${inputSummary})`);
 
       onStep?.({ step, status: "tool_use", toolName: toolUse.name, toolInput: toolUse.input });
+      emitPayload({
+        type: "tool_call",
+        step,
+        toolUseId: toolUse.id,
+        toolName: toolUse.name,
+        input: toolUse.input,
+        path: isHighLevelBrowserTool(toolUse.name) ? "high_level_browser" : "low_level",
+      });
 
       // Phase 7.5 — pre-flight guards. These short-circuit BEFORE the extension
       // round-trip so a malformed call or a confirmed-stuck loop doesn't cost
@@ -375,6 +432,7 @@ If the browser is already past them, continue from the current page.
         const malformed = checkComputerMalformed(toolUse.input);
         if (malformed) {
           result = { success: false, error: malformed };
+          emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "malformed_computer", message: malformed, input: toolUse.input });
         }
       }
 
@@ -387,8 +445,9 @@ If the browser is already past them, continue from the current page.
         if (failCount >= 2) {
           result = {
             success: false,
-            error: `BLOCKED: this exact tool call has already failed ${failCount} times this run. Repeating it will fail again. Choose a different approach: change the ref, switch tool (e.g., form_input → computer, computer → javascript_tool for inspection), call read_page mode="errors" to see what the page is rejecting, or escalate.`,
+            error: `BLOCKED: this exact tool call has already failed ${failCount} times this run. Repeating it will fail again. The runtime will refresh the active snapshot internally — choose a different approach or surface a structured blocker.`,
           };
+          emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "repeated_failure", failCount, input: toolUse.input });
         }
       }
 
@@ -405,10 +464,15 @@ If the browser is already past them, continue from the current page.
             success: false,
             error: `BLOCKED: read_page mode="full" called ${consecutiveFullReadCount + 1} times on the unchanged DOM. Switch to mode="errors" or mode="summary", or call verify_action — full re-read of the same state yields nothing new.`,
           };
+          emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "full_read_throttle", count: consecutiveFullReadCount + 1, input: toolUse.input });
         }
       }
 
       const toolStartMs = Date.now();
+      if (result === null && isHighLevelBrowserTool(toolUse.name)) {
+        // Route high-level browser tools to the orchestrator-owned runtime.
+        result = await handleHighLevelTool(highLevelCtx, toolUse.name, toolUse.input);
+      }
       if (result === null) {
         try {
           result = await executeTool(toolUse.name, toolUse.input);
@@ -419,14 +483,42 @@ If the browser is already past them, continue from the current page.
             err.message?.includes("Relay");
           if (isTransient && !signal?.aborted) {
             console.error(`[AgentLoop] Transient error on ${toolUse.name}, retrying once: ${err.message}`);
+            emitIssue({ type: "tool_transient_error", step, toolName: toolUse.name, message: err.message, retrying: true });
             try {
               result = await executeTool(toolUse.name, toolUse.input);
             } catch (retryErr: any) {
               result = { success: false, error: `${retryErr.message} (after retry)` };
+              emitIssue({ type: "tool_error", step, toolName: toolUse.name, message: retryErr.message, retrying: false });
             }
           } else {
             result = { success: false, error: err.message };
+            emitIssue({ type: "tool_error", step, toolName: toolUse.name, message: err.message, stack: err.stack });
           }
+        }
+      }
+
+      // Infrastructure failure: MCP/relay disconnected — stop immediately.
+      // Do not feed this back to the LLM; it cannot recover from it autonomously.
+      {
+        const errStr = String(result.error ?? "");
+        const outStr = typeof result.output === "string" ? result.output : "";
+        if (
+          errStr.includes("MCP server is not connected") ||
+          errStr.includes("MCP server not connected") ||
+          outStr.includes("MCP server not connected")
+        ) {
+          turns.push(currentTurn);
+          console.error("[AgentLoop] MCP_SERVER_NOT_CONNECTED: stopping immediately");
+          emitIssue({ type: "infrastructure_block", step, code: "MCP_SERVER_NOT_CONNECTED", toolName: toolUse.name, error: errStr || outStr });
+          return {
+            status: "error",
+            answer: "MCP server is not connected. Start the local server with `npx hanzi-browse`, then retry.",
+            steps: step,
+            usage: totalUsage,
+            model: lastModel,
+            turns,
+            completedPages: [...completedPages.values()],
+          };
         }
       }
 
@@ -461,6 +553,21 @@ If the browser is already past them, continue from the current page.
         : JSON.stringify(result.output);
       const resultSummary = resultText.length > 120 ? resultText.slice(0, 120) + "..." : resultText;
       console.error(`[AgentLoop] Step ${step}: ${toolUse.name} → ${resultSummary}`);
+
+      emitPayload({
+        type: "tool_result",
+        step,
+        toolUseId: toolUse.id,
+        toolName: toolUse.name,
+        durationMs: toolDurationMs,
+        success: result.success,
+        error: result.error,
+        output: result.output,
+        screenshot: result.screenshot,
+      });
+      if (result.error) {
+        emitIssue({ type: "tool_result_error", step, toolName: toolUse.name, error: result.error, input: toolUse.input });
+      }
 
       currentTurn.tools.push({
         name: toolUse.name,

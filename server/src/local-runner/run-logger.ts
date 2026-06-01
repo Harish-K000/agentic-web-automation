@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from "fs/promises";
+import { appendFile, mkdir, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -14,10 +14,32 @@ export interface LocalRunLog {
   analysis?: any;
 }
 
+export interface UsageTotals {
+  inputTokens: number;
+  outputTokens: number;
+  apiCalls: number;
+}
+
+export interface LiveRunStatus {
+  status?: string;
+  step?: number;
+  phase?: string;
+  engine?: string;
+  toolCalls?: number;
+  model?: string;
+  usage?: UsageTotals;
+  message?: string;
+}
+
+export type RunPayloadEvent = Record<string, any>;
+export type RunIssueEvent = Record<string, any>;
+
 export class RunLogger {
   readonly dir: string;
   private screenshotCount = 0;
   private log: LocalRunLog;
+  private live: Required<Pick<LiveRunStatus, "status" | "toolCalls" | "usage">> & Omit<LiveRunStatus, "status" | "toolCalls" | "usage">;
+  private readonly startMs = Date.now();
 
   constructor(baseDir: string, task: string, url?: string) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -30,11 +52,17 @@ export class RunLogger {
       usage: { inputTokens: 0, outputTokens: 0, apiCalls: 0 },
       turns: [],
     };
+    this.live = {
+      status: "running",
+      toolCalls: 0,
+      usage: { inputTokens: 0, outputTokens: 0, apiCalls: 0 },
+    };
   }
 
   async init(): Promise<void> {
     await mkdir(this.dir, { recursive: true });
     await this.flush();
+    await this.flushLive();
   }
 
   async saveScreenshot(base64: string): Promise<void> {
@@ -50,6 +78,12 @@ export class RunLogger {
     this.log.turns = params.turns;
     this.log.analysis = params.analysis;
     await this.flush();
+    await this.updateLive({
+      status: params.status,
+      model: params.model,
+      usage: params.usage,
+      message: "run finished",
+    });
     await this.writeReplayArtifacts(params.turns);
     // Phase 7.7 — write metrics.json beside log.json so external tooling
     // (cost dashboards, regression tests) can ingest without parsing the
@@ -67,8 +101,52 @@ export class RunLogger {
     }
   }
 
+  async updateLive(patch: LiveRunStatus): Promise<void> {
+    this.live = {
+      ...this.live,
+      ...patch,
+      usage: patch.usage ?? this.live.usage,
+      status: patch.status ?? this.live.status,
+      toolCalls: patch.toolCalls ?? this.live.toolCalls,
+    };
+    if (patch.usage) this.log.usage = patch.usage;
+    if (patch.model) this.log.model = patch.model;
+    if (patch.status) this.log.status = patch.status;
+    await this.flushLive();
+  }
+
+  async recordPayload(event: RunPayloadEvent): Promise<void> {
+    await this.appendJsonl("payloads.jsonl", event);
+  }
+
+  async recordIssue(event: RunIssueEvent): Promise<void> {
+    await this.appendJsonl("issues.jsonl", event);
+    await this.appendJsonl("events.jsonl", { type: "issue", ...event });
+  }
+
+  async recordEvent(event: Record<string, any>): Promise<void> {
+    await this.appendJsonl("events.jsonl", event);
+  }
+
   private async flush(): Promise<void> {
     await writeFile(join(this.dir, "log.json"), JSON.stringify(this.log, null, 2), "utf8");
+  }
+
+  private async flushLive(): Promise<void> {
+    const elapsedMs = Date.now() - this.startMs;
+    await writeFile(
+      join(this.dir, "live.json"),
+      JSON.stringify({ ...this.live, elapsedMs, updatedAt: new Date().toISOString() }, null, 2),
+      "utf8"
+    );
+  }
+
+  private async appendJsonl(fileName: string, event: Record<string, any>): Promise<void> {
+    const line = JSON.stringify(sanitizeForRunLog({
+      ts: new Date().toISOString(),
+      ...event,
+    })) + "\n";
+    await appendFile(join(this.dir, fileName), line, "utf8");
   }
 
   private async writeReplayArtifacts(turns: any[]): Promise<void> {
@@ -277,4 +355,54 @@ function extractReplayableActions(turns: any[]): Array<{ name: string; input: an
     }
   }
   return actions;
+}
+
+const SECRET_KEY_RE = /(password|passphrase|secret|token|authorization|cookie|credential|api[_-]?key|appPassword|accessToken|refreshToken|otp|verification[_-]?code|auth[_-]?code|mfa[_-]?code|pin)/i;
+const MAX_STRING = 20000;
+const MAX_ARRAY_ITEMS = 500;
+
+/**
+ * Redact secrets and very large binary blobs before writing local observability
+ * files. Text prompts/tool payloads are otherwise preserved so failed runs can
+ * be debugged from payloads.jsonl.
+ */
+export function sanitizeForRunLog(value: any, key = ""): any {
+  if (value == null) return value;
+
+  if (isSecretKey(key)) {
+    return "[redacted]";
+  }
+
+  if (typeof value === "string") {
+    if (key === "data" && value.length > 1000 && /^[A-Za-z0-9+/=]+$/.test(value.slice(0, 200))) {
+      return `[base64 omitted: ${value.length} chars]`;
+    }
+    return value.length > MAX_STRING
+      ? `${value.slice(0, MAX_STRING)}... [truncated ${value.length - MAX_STRING} chars]`
+      : value;
+  }
+
+  if (typeof value !== "object") return value;
+
+  if (Array.isArray(value)) {
+    const items = value.slice(0, MAX_ARRAY_ITEMS).map((item) => sanitizeForRunLog(item, key));
+    if (value.length > MAX_ARRAY_ITEMS) {
+      items.push(`[truncated ${value.length - MAX_ARRAY_ITEMS} items]`);
+    }
+    return items;
+  }
+
+  const out: Record<string, any> = {};
+  for (const [childKey, childValue] of Object.entries(value)) {
+    out[childKey] = sanitizeForRunLog(childValue, childKey);
+  }
+  return out;
+}
+
+function isSecretKey(key: string): boolean {
+  const normalized = key.toLowerCase();
+  if (normalized === "inputtokens" || normalized === "outputtokens" || normalized === "totaltokens") {
+    return false;
+  }
+  return SECRET_KEY_RE.test(key);
 }

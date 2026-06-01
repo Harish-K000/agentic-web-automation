@@ -18,6 +18,12 @@ import {
 import { handleFileUpload } from './form-tool.js';
 import { handleUploadImage as handleViewScreenshot } from './utility-tool.js';
 import {
+  handleBrowserRunTask,
+  handleBrowserContinue,
+  handleBrowserStatus,
+  handleBrowserStop,
+} from './browser-agent-tool.js';
+import {
   handleTabsContext,
   handleTabsCreate,
   handleTabsClose,
@@ -35,6 +41,11 @@ import {
   handleEscalate,
 } from './agent-tool.js';
 import { handleRunScript, handleVerifyAction } from './script-tool.js';
+import {
+  handleInspectUi,
+  handleSelectOption,
+  handleSuggestReusableTools,
+} from './advanced-ui-tool.js';
 
 /**
  * Tool handler registry
@@ -64,6 +75,15 @@ export const toolHandlers = {
   // Phase B — Webwright-inspired tools.
   run_script: handleRunScript,
   verify_action: handleVerifyAction,
+  // Phase D — Webwright-inspired advanced-UI tools.
+  inspect_ui: handleInspectUi,
+  select_option: handleSelectOption,
+  suggest_reusable_tools: handleSuggestReusableTools,
+  // High-level browser-agent tools — forwarded to server-side orchestrator via relay.
+  browser_run_task: handleBrowserRunTask,
+  browser_continue: handleBrowserContinue,
+  browser_status: handleBrowserStatus,
+  browser_stop: handleBrowserStop,
 };
 
 /**

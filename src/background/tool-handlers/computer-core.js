@@ -290,10 +290,7 @@ async function handleClick(tabId, input, clickCount = 1, originalUrl, antiBot = 
         && /\b(submit (application|my application|now|button)|send (application|my application)|confirm (and )?submit|final submit|submit & ?finish|finish (and )?submit|complete application|apply now)\b/.test(labelLc);
       if (looksLikeFinalSubmit && input.confirm_submit !== true) {
         return {
-          error: `BLOCKED (policy): "${meta.label}" (ref ${input.ref}) looks like a FINAL submit — this action is typically irreversible (application filed, profile locked). Before clicking:
-1. Call read_page mode="form_summary" and verify there are zero MISSING REQUIRED fields and zero ERRORS.
-2. Re-issue this exact call with confirm_submit: true to acknowledge intent.
-If this is not actually a final submit (e.g. it's "Save and Continue" or "Submit Section"), pass confirm_submit: true to override.`,
+          error: `BLOCKED (policy): "${meta.label}" (ref ${input.ref}) looks like a FINAL submit — this action is typically irreversible. Confirm all required fields are filled (zero missing, zero errors), then re-issue this call with confirm_submit: true to acknowledge intent. If this is not a final submit (e.g. "Save and Continue"), pass confirm_submit: true to override.`,
         };
       }
 
@@ -305,7 +302,7 @@ If this is not actually a final submit (e.g. it's "Save and Continue" or "Submit
       // exact state we want to fail fast on with a clear path forward.
       if (meta.disabled) {
         return {
-          error: `Click on "${meta.label || meta.role || meta.tag}" (ref ${input.ref}) is blocked — element is DISABLED. Most "Save and Continue" / "Submit" buttons are disabled until all required fields are filled. Call read_page mode="form_summary" to see what's missing, fill it, then re-read for fresh refs before clicking.`,
+          error: `Click on "${meta.label || meta.role || meta.tag}" (ref ${input.ref}) is blocked — element is DISABLED. Most "Save and Continue" / "Submit" buttons are disabled until all required fields are filled. The runtime needs a fresh active snapshot to identify missing fields before retrying this click.`,
         };
       }
     }

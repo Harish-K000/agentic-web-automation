@@ -255,7 +255,27 @@ function ConnectionsTab({
         </div>
       </div>
 
-      {/* Custom endpoints — for advanced users running a local ccproxy */}
+      <hr />
+
+      {/* Google AI Studio API key */}
+      <div class="provider-section">
+        <h4>Google AI Studio API key</h4>
+        <p class="provider-desc">
+          Use <code>gemini-3-flash-preview</code> from AI Studio. The Gemini adapter supports
+          screenshots and function calling, but streaming is disabled in this build.
+        </p>
+        <div class="api-key-input">
+          <label>Gemini API Key</label>
+          <input
+            type="password"
+            value={localKeys.gemini || ''}
+            onInput={(e) => setLocalKeys({ ...localKeys, gemini: e.target.value })}
+            placeholder="AIza..."
+          />
+        </div>
+      </div>
+
+      {/* Custom endpoints - for advanced users running a local ccproxy */}
       <details class="advanced-section" style={{ marginTop: '16px' }}>
         <summary>Custom Anthropic-compatible endpoint</summary>
         <div class="custom-model-form" style={{ marginTop: '12px' }}>

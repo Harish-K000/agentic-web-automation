@@ -1,0 +1,8 @@
+[
+  { "id": "deg-0001", "descriptor": "High School Diploma/GED" },
+  { "id": "deg-0002", "descriptor": "Associate's Degree" },
+  { "id": "deg-0003", "descriptor": "Bachelor's Degree" },
+  { "id": "deg-0004", "descriptor": "Master's Degree" },
+  { "id": "deg-0005", "descriptor": "Doctorate (PhD)" },
+  { "id": "deg-0006", "descriptor": "Professional Degree (JD, MD)" }
+]

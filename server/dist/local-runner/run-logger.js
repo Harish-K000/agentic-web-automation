@@ -1,10 +1,12 @@
-import { mkdir, writeFile } from "fs/promises";
+import { appendFile, mkdir, writeFile } from "fs/promises";
 import { dirname, join } from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 export class RunLogger {
     dir;
     screenshotCount = 0;
     log;
+    live;
+    startMs = Date.now();
     constructor(baseDir, task, url) {
         const stamp = new Date().toISOString().replace(/[:.]/g, "-");
         this.dir = join(baseDir, stamp);
@@ -16,10 +18,16 @@ export class RunLogger {
             usage: { inputTokens: 0, outputTokens: 0, apiCalls: 0 },
             turns: [],
         };
+        this.live = {
+            status: "running",
+            toolCalls: 0,
+            usage: { inputTokens: 0, outputTokens: 0, apiCalls: 0 },
+        };
     }
     async init() {
         await mkdir(this.dir, { recursive: true });
         await this.flush();
+        await this.flushLive();
     }
     async saveScreenshot(base64) {
         this.screenshotCount++;
@@ -33,6 +41,12 @@ export class RunLogger {
         this.log.turns = params.turns;
         this.log.analysis = params.analysis;
         await this.flush();
+        await this.updateLive({
+            status: params.status,
+            model: params.model,
+            usage: params.usage,
+            message: "run finished",
+        });
         await this.writeReplayArtifacts(params.turns);
         // Phase 7.7 — write metrics.json beside log.json so external tooling
         // (cost dashboards, regression tests) can ingest without parsing the
@@ -49,8 +63,45 @@ export class RunLogger {
             await writeFile(join(this.dir, "metrics.json"), JSON.stringify(metrics, null, 2), "utf8");
         }
     }
+    async updateLive(patch) {
+        this.live = {
+            ...this.live,
+            ...patch,
+            usage: patch.usage ?? this.live.usage,
+            status: patch.status ?? this.live.status,
+            toolCalls: patch.toolCalls ?? this.live.toolCalls,
+        };
+        if (patch.usage)
+            this.log.usage = patch.usage;
+        if (patch.model)
+            this.log.model = patch.model;
+        if (patch.status)
+            this.log.status = patch.status;
+        await this.flushLive();
+    }
+    async recordPayload(event) {
+        await this.appendJsonl("payloads.jsonl", event);
+    }
+    async recordIssue(event) {
+        await this.appendJsonl("issues.jsonl", event);
+        await this.appendJsonl("events.jsonl", { type: "issue", ...event });
+    }
+    async recordEvent(event) {
+        await this.appendJsonl("events.jsonl", event);
+    }
     async flush() {
         await writeFile(join(this.dir, "log.json"), JSON.stringify(this.log, null, 2), "utf8");
+    }
+    async flushLive() {
+        const elapsedMs = Date.now() - this.startMs;
+        await writeFile(join(this.dir, "live.json"), JSON.stringify({ ...this.live, elapsedMs, updatedAt: new Date().toISOString() }, null, 2), "utf8");
+    }
+    async appendJsonl(fileName, event) {
+        const line = JSON.stringify(sanitizeForRunLog({
+            ts: new Date().toISOString(),
+            ...event,
+        })) + "\n";
+        await appendFile(join(this.dir, fileName), line, "utf8");
     }
     async writeReplayArtifacts(turns) {
         const actions = extractReplayableActions(turns);
@@ -252,4 +303,48 @@ function extractReplayableActions(turns) {
         }
     }
     return actions;
+}
+const SECRET_KEY_RE = /(password|passphrase|secret|token|authorization|cookie|credential|api[_-]?key|appPassword|accessToken|refreshToken|otp|verification[_-]?code|auth[_-]?code|mfa[_-]?code|pin)/i;
+const MAX_STRING = 20000;
+const MAX_ARRAY_ITEMS = 500;
+/**
+ * Redact secrets and very large binary blobs before writing local observability
+ * files. Text prompts/tool payloads are otherwise preserved so failed runs can
+ * be debugged from payloads.jsonl.
+ */
+export function sanitizeForRunLog(value, key = "") {
+    if (value == null)
+        return value;
+    if (isSecretKey(key)) {
+        return "[redacted]";
+    }
+    if (typeof value === "string") {
+        if (key === "data" && value.length > 1000 && /^[A-Za-z0-9+/=]+$/.test(value.slice(0, 200))) {
+            return `[base64 omitted: ${value.length} chars]`;
+        }
+        return value.length > MAX_STRING
+            ? `${value.slice(0, MAX_STRING)}... [truncated ${value.length - MAX_STRING} chars]`
+            : value;
+    }
+    if (typeof value !== "object")
+        return value;
+    if (Array.isArray(value)) {
+        const items = value.slice(0, MAX_ARRAY_ITEMS).map((item) => sanitizeForRunLog(item, key));
+        if (value.length > MAX_ARRAY_ITEMS) {
+            items.push(`[truncated ${value.length - MAX_ARRAY_ITEMS} items]`);
+        }
+        return items;
+    }
+    const out = {};
+    for (const [childKey, childValue] of Object.entries(value)) {
+        out[childKey] = sanitizeForRunLog(childValue, childKey);
+    }
+    return out;
+}
+function isSecretKey(key) {
+    const normalized = key.toLowerCase();
+    if (normalized === "inputtokens" || normalized === "outputtokens" || normalized === "totaltokens") {
+        return false;
+    }
+    return SECRET_KEY_RE.test(key);
 }

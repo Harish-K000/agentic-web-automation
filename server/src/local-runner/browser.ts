@@ -121,7 +121,7 @@ export class LocalBrowser {
         const text = ((el.innerText || el.textContent || el.getAttribute("aria-label") || el.getAttribute("placeholder") || "") + "").toLowerCase();
         if (text.includes(q)) refs.push("[" + ref + "] " + text.slice(0, 160));
       }
-      return refs.slice(0, 30).join("\\n") || "No matches. Call read_page to refresh refs.";
+      return refs.slice(0, 30).join("\\n") || "No matches found — the runtime will take a fresh snapshot before retrying.";
     })()`);
     return { success: !result.error, output: result.output, error: result.error };
   }
@@ -129,7 +129,7 @@ export class LocalBrowser {
   private async formInput(ref: string, value: any): Promise<ToolResult> {
     return await this.evaluate(`(async () => {
       const el = window.__hanziLocalRefs && window.__hanziLocalRefs.get(${JSON.stringify(ref)});
-      if (!el || !document.contains(el)) return { error: "ref ${ref} is stale or missing; call read_page" };
+      if (!el || !document.contains(el)) return { error: "ref ${ref} is stale or missing — the runtime will refresh the active snapshot" };
       el.scrollIntoView({ block: "center", inline: "center" });
       el.focus();
       const value = ${JSON.stringify(value)};
@@ -176,7 +176,7 @@ export class LocalBrowser {
       const clicks = action === "double_click" ? 2 : 1;
       return await this.evaluate(`(() => {
         const el = window.__hanziLocalRefs && window.__hanziLocalRefs.get(${JSON.stringify(String(input.ref))});
-        if (!el || !document.contains(el)) return { error: "ref ${input.ref} is stale or missing; call read_page" };
+        if (!el || !document.contains(el)) return { error: "ref ${input.ref} is stale or missing — the runtime will refresh the active snapshot" };
         el.scrollIntoView({ block: "center", inline: "center" });
         for (let i = 0; i < ${clicks}; i++) el.click();
         return { output: "Clicked ref ${input.ref}" };

@@ -1,0 +1,8 @@
+[
+  { "id": "pcc-0001", "descriptor": "United States of America (+1)" },
+  { "id": "pcc-0002", "descriptor": "Canada (+1)" },
+  { "id": "pcc-0003", "descriptor": "United Kingdom (+44)" },
+  { "id": "pcc-0004", "descriptor": "Australia (+61)" },
+  { "id": "pcc-0005", "descriptor": "India (+91)" },
+  { "id": "pcc-0006", "descriptor": "Germany (+49)" }
+]

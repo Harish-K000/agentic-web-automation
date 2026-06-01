@@ -729,10 +729,10 @@ async function promptByomCredentials(): Promise<void> {
     if (choice === '1') {
       manualEntryChosen = true;
       console.log('');
-      console.log(`     ${c.bold('a')} Anthropic  ${c.bold('o')} OpenAI  ${c.bold('g')} Google  ${c.bold('r')} OpenRouter`);
+      console.log(`     ${c.bold('a')} Anthropic  ${c.bold('o')} OpenAI  ${c.bold('g')} Google AI Studio  ${c.bold('r')} OpenRouter`);
       console.log('');
       const p = await ask('Provider (a/o/g/r): ');
-      const map: Record<string, string> = { a: 'anthropic', o: 'openai', g: 'google', r: 'openrouter' };
+      const map: Record<string, string> = { a: 'anthropic', o: 'openai', g: 'gemini', r: 'openrouter' };
       const providerId = map[p.toLowerCase()];
       if (providerId) {
         const key = await ask(`${providerId} API key: `);

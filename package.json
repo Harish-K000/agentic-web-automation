@@ -24,7 +24,9 @@
     "test:extract": "node extract-logs.js",
     "test:analyze": "node analyze-behavior.js",
     "test:auto": "node test-automation.js",
-    "test:compare": "node compare-extensions.js"
+    "test:compare": "node compare-extensions.js",
+    "test:llm-payload": "node test-llm-payload.mjs",
+    "test:advanced-ui": "node test-advanced-ui.mjs"
   },
   "devDependencies": {
     "@babel/core": "^7.28.6",

@@ -23,7 +23,7 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
       return { error: 'Element has been removed from the page.' };
     }
     if (!(el instanceof Element)) {
-      return { error: 'Reference resolved to a non-element node (type: ' + el.nodeType + '). Use read_page to get a valid element ref.' };
+      return { error: 'Reference resolved to a non-element node (type: ' + el.nodeType + '). The runtime needs a fresh active snapshot — ref may be stale.' };
     }
 
     if (el.scrollIntoView) el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -39,6 +39,7 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
       let n = node;
       for (let i = 0; i < 7 && n; i++, n = n.parentElement) {
         add(n.querySelector?.('[data-automation-id="formFieldLabel"], [data-automation-id="promptOption"], label')?.textContent);
+        add(n.querySelector?.('.field label, .field-wrapper label, .application-question label, .eeoc__question__label, legend')?.textContent);
         const labelledBy = n.getAttribute && n.getAttribute('aria-labelledby');
         if (labelledBy && window.CSS && CSS.escape) {
           add(labelledBy.split(/\\s+/).map(id => document.getElementById(id)?.textContent || '').join(' '));
@@ -50,12 +51,16 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
     const isWorkdayPage = /(^|\\.)myworkdayjobs\\.com$/i.test(location.hostname) ||
       /(^|\\.)myworkday\\.com$/i.test(location.hostname) ||
       !!document.querySelector('[data-automation-id="activeListContainer"], [data-automation-id="promptOption"], [data-automation-id="formFieldLabel"]');
+    const isGreenhousePage = /(^|\\.)greenhouse\\.io$/i.test(location.hostname) ||
+      /(^|\\.)boards\\.greenhouse\\.io$/i.test(location.hostname) ||
+      !!document.querySelector('#application, form[action*="greenhouse"], .select__control, .eeoc__container, .field-wrapper');
     const fieldScopeFor = (node) => {
       let n = node;
       for (let i = 0; i < 8 && n; i++, n = n.parentElement) {
         const txt = normalizeText(n.textContent || '');
         if (txt && normalizeText(fieldLabel) && txt.includes(normalizeText(fieldLabel).slice(0, 20))) return n;
         if (n.getAttribute && /formField|prompt|select|multiselect/i.test(n.getAttribute('data-automation-id') || '')) return n;
+        if (isGreenhousePage && n.matches?.('.field, .field-wrapper, .application-question, .custom-question, .eeoc__question__wrapper, .select, .select__container')) return n;
       }
       return node.parentElement || node;
     };
@@ -93,8 +98,14 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
       ? el.querySelector('input[role="combobox"], input[aria-autocomplete="list"]')
       : null;
     const haspopup = el.getAttribute('aria-haspopup');
+    const className = String(el.getAttribute('class') || '');
+    const greenhouseSelectLike = isGreenhousePage && (
+      /(^|\\s)select(__control|__input-container|__value-container|__container|\\s|$)/.test(className) ||
+      !!el.closest?.('.select__control, .select__input-container, .select__value-container, .select__container')
+    );
     const isDropdownTrigger = !isCombobox && !comboboxAncestor && !hasComboboxInput &&
       (haspopup === 'listbox' || haspopup === 'true' ||
+       greenhouseSelectLike ||
        el.getAttribute('role') === 'listbox' ||
        (el.tagName === 'BUTTON' && el.closest('[data-automation-id]') &&
         (el.querySelector('[data-automation-id*="select"]') || el.closest('[data-automation-id*="select"]') ||
@@ -137,13 +148,16 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
       if (isWorkdayPage && /country phone code/.test(labelNorm) && /^(\\+?1|us|usa|united)$/.test(normalizeText(requestedValue))) {
         typedQuery = 'United';
       }
+      if (isGreenhousePage && /(country|phone code|country code|phone)/.test(labelNorm) && /^(\\+?1|us|usa|united|united states)$/.test(normalizeText(requestedValue))) {
+        typedQuery = 'United States';
+      }
 
-      // Workday leaves listboxes open after partial/failed selections. Starting a new
-      // field while an old portal listbox is open causes options from two fields to mix
-      // (e.g. "Linkedin" beside "Bahrain (+973)"). Close stale popups first.
+      // Workday and Greenhouse leave portal listboxes open after partial/failed selections.
+      // Starting a new field while an old portal is open causes options from two fields to mix
+      // (e.g. "Linkedin" beside "Bahrain (+973)" or repeated "No" options).
       const openLists = Array.from(document.querySelectorAll('[data-automation-id="activeListContainer"], [role="listbox"]'))
         .filter(list => list.offsetParent !== null || list.getClientRects().length);
-      if (isWorkdayPage && openLists.length && !openLists.some(list => list.contains(el))) {
+      if ((isWorkdayPage || isGreenhousePage) && openLists.length && !openLists.some(list => list.contains(el))) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
         document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', bubbles: true }));
         await new Promise(r => setTimeout(r, 150));
@@ -174,8 +188,26 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
         }
       }
 
+      if (isGreenhousePage) {
+        const scope = fieldScopeFor(el);
+        const selectedEls = Array.from(scope.querySelectorAll('.select__single-value, .select__multi-value__label, [class*="singleValue"], [class*="multiValue"]'));
+        const selectedTexts = selectedEls.map(p => (p.textContent || '').trim()).filter(Boolean);
+        const desiredNorm = normalizeText(requestedValue);
+        const hasDesired = selectedTexts.some(t => {
+          const tn = normalizeText(t);
+          return tn === desiredNorm ||
+            tn.includes(desiredNorm) ||
+            desiredNorm.includes(tn) ||
+            (/(country|phone)/.test(labelNorm) && /united states/.test(tn) && /(\\+1|united|us)/.test(desiredNorm));
+        });
+        if (hasDesired) {
+          return { output: 'Greenhouse field already has selected value "' + selectedTexts.join(', ') + '"' };
+        }
+      }
+
       if (isDropdownTrigger) {
-        el.click();
+        const trigger = greenhouseSelectLike ? (el.closest('.select__control') || el) : el;
+        trigger.click();
         await new Promise(r => setTimeout(r, 500));
         const popup = document.querySelector('[role="listbox"]');
         const searchInput = popup
@@ -307,10 +339,24 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
       if (isWorkdayPage && /country phone code/.test(labelNorm) && /^(\\+?1|us|usa|united)$/.test(searchStr)) {
         preferred.push('united states of america (+1)', 'united states (+1)');
       }
+      if (isGreenhousePage && /(country|phone code|country code|phone)/.test(labelNorm) && /^(\\+?1|us|usa|united|united states)$/.test(searchStr)) {
+        preferred.push('united states +1', 'united states +', 'united states');
+      }
+      if (isGreenhousePage && /(citizenship|work authorization|authorization|status)/.test(labelNorm)) {
+        if (/other|opt|f-?1|student|visa/.test(searchStr)) preferred.push('other (please explain)', ') other (please explain)', 'other');
+        if (/citizen|national/.test(searchStr)) preferred.push('1) u.s. citizen or national', 'u.s. citizen or national');
+      }
+      if (isGreenhousePage && /(veteran)/.test(labelNorm) && /not|no/.test(searchStr)) {
+        preferred.push('i am not a protected veteran', 'not a protected veteran');
+      }
+      if (isGreenhousePage && /(disability)/.test(labelNorm) && /no|not/.test(searchStr)) {
+        preferred.push('no, i do not have a disability', 'no, i do not have a');
+      }
       if (preferred.length) {
         for (const want of preferred) {
           for (const opt of ddOptions) {
-            if (normalizeText(opt.textContent) === want) { matched = opt; break; }
+            const optText = normalizeText(opt.textContent);
+            if (optText === want || optText.includes(want)) { matched = opt; break; }
           }
           if (matched) break;
         }
@@ -354,7 +400,7 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
             bestScore = score;
           }
         }
-        const minScore = isWorkdayPage ? 0.34 : 0.45;
+        const minScore = isWorkdayPage ? 0.34 : (isGreenhousePage ? 0.38 : 0.45);
         if (best && bestScore >= minScore) {
           matched = best;
           fallbackMatched = true;
@@ -399,7 +445,28 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
           .some(list => (list.offsetParent !== null || list.getClientRects().length) && list.textContent && list.textContent.includes(selectedText));
         if (!fieldHasSelection && stillOpen) {
           return {
-            error: 'Clicked "' + selectedText + '" but Workday did not commit it to the field "' + (fieldLabel || el.getAttribute('aria-label') || el.tagName) + '". The option list is still open; call read_page mode="full" and click the option ref from the OPEN DROPDOWN section.',
+            error: 'Clicked "' + selectedText + '" but Workday did not commit it to the field "' + (fieldLabel || el.getAttribute('aria-label') || el.tagName) + '". Selection did not commit; reopen the field and select from the active overlay.',
+          };
+        }
+      }
+      if (isGreenhousePage) {
+        const scope = fieldScopeFor(el);
+        const scopeText = normalizeText([
+          scope?.textContent || '',
+          el.closest?.('.select')?.textContent || '',
+          el.getAttribute('aria-label') || '',
+          el.value || '',
+        ].join(' '));
+        const selectedNorm = normalizeText(selectedText);
+        const fieldHasSelection = selectedNorm && (
+          scopeText.includes(selectedNorm) ||
+          (/(country|phone)/.test(labelNorm) && /united states/.test(scopeText))
+        );
+        const stillOpen = Array.from(document.querySelectorAll('[role="listbox"]'))
+          .some(list => (list.offsetParent !== null || list.getClientRects().length) && list.textContent && list.textContent.includes(selectedText));
+        if (!fieldHasSelection && stillOpen) {
+          return {
+            error: 'Clicked "' + selectedText + '" but Greenhouse did not commit it to field "' + (fieldLabel || el.getAttribute('aria-label') || el.tagName) + '". Selection did not commit; the option list is still open — continue through the active overlay to complete the selection.',
           };
         }
       }
@@ -430,7 +497,7 @@ const FORM_MANIPULATION_FN = `async (el, value) => {
         await new Promise(r => setTimeout(r, 120));
       }
       if (!el.checked) {
-        return { error: 'Radio button click did not check the control. Use read_page for fresh refs and click the visible radio option or its label/container.' };
+        return { error: 'Radio button click did not check the control. The runtime will take a fresh snapshot and retry on the visible radio option.' };
       }
       const group = el.name ? ' in group "' + el.name + '"' : '';
       return { output: 'Radio button selected' + group };
@@ -696,7 +763,7 @@ export async function handleFormInput(input) {
               (label || wrapper)?.click?.();
               await new Promise(r => setTimeout(r, 120));
             }
-            if (!element.checked) return { error: 'Radio button click did not check the control. Use read_page for fresh refs and click the visible radio option or its label/container.' };
+            if (!element.checked) return { error: 'Radio button click did not check the control. The runtime will take a fresh snapshot and retry on the visible radio option.' };
             return { output: 'Radio button selected' + (element.name ? ' in group "' + element.name + '"' : '') };
           }
 

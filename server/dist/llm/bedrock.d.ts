@@ -1,21 +1,69 @@
 /**
- * AWS Bedrock Provider — Bearer Token Auth
+ * AWS Bedrock Provider — three auth modes
  *
- * Set BEDROCK_API_KEY to a "bedrock-api-key-{base64}" token (12hr temporary token).
- * Region is auto-extracted from the token. Model defaults to Nova Pro.
+ * A. Bedrock API key (bearer token) — modern, simplest:
+ *      AWS_BEARER_TOKEN_BEDROCK  (sent as `Authorization: Bearer <token>`)
+ *      AWS_REGION                (default us-east-1)
+ *      BEDROCK_MODEL             (default below)
+ *    NOTE: Bedrock API keys are REGION-SCOPED — AWS_REGION must match the
+ *    region where the key was generated. Short-term keys last up to 12h.
+ *    See https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html
+ *
+ * B. Temporary IAM credentials (STS):
+ *      AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY + AWS_SESSION_TOKEN
+ *
+ * C. Long-term IAM credentials:
+ *      AWS_ACCESS_KEY_ID + AWS_SECRET_ACCESS_KEY
+ *
+ * Region defaults to us-east-1 (AWS_REGION). Model defaults below (BEDROCK_MODEL);
+ * the local runner --model flag overrides it via callLLM(params.model).
  *
  * Usage:
- *   BEDROCK_API_KEY="bedrock-api-key-..." node dist/local-runner/cli.js --task ...
- *   BEDROCK_MODEL=amazon.nova-lite-v1:0  # optional override
+ *   AWS_BEARER_TOKEN_BEDROCK="..." AWS_REGION="us-east-1" node dist/cli.js
+ *   AWS_ACCESS_KEY_ID="AKIA..." AWS_SECRET_ACCESS_KEY="..." AWS_SESSION_TOKEN="..." npm run dev
  */
 import type { CallLLMParams, LLMResponse } from "./client.js";
 import type { Capabilities } from "./capabilities.js";
 /**
- * Phase 7.6 — Bedrock capability flags. Nova Pro accepts images natively but
- * the adapter currently strips them via IMAGE_PLACEHOLDER (text-only path).
- * If the model is swapped to a vision-native one, flip `vision` to "native"
- * and stop stripping in convertToBedrock().
+ * Bedrock capability flags — Claude 3.5 Sonnet
  */
 export declare const BEDROCK_CAPABILITIES: Capabilities;
+export type BedrockAuthMode = "bearer" | "iam" | "none";
+/**
+ * Determine which Bedrock auth mode is configured.
+ * Bearer token takes precedence (it works without IAM env vars).
+ */
+export declare function getBedrockAuthMode(): BedrockAuthMode;
 export declare function isBedrockConfigured(): boolean;
+export declare function getBedrockRegion(): string;
+export declare function getBedrockModel(override?: string): string;
+/** Build the Bedrock runtime Converse endpoint URL for the bearer-token path. */
+export declare function buildBearerConverseUrl(region: string, model: string): string;
+/**
+ * Build IAM credentials object for the BedrockRuntimeClient. Includes
+ * sessionToken when AWS_SESSION_TOKEN is set (temporary / STS credentials).
+ */
+export declare function buildIamCredentials(): {
+    accessKeyId: string;
+    secretAccessKey: string;
+    sessionToken?: string;
+};
+/** Parse a Bedrock Converse API response body → internal LLMResponse. */
+export declare function parseConverseResponse(data: any, model: string, onText?: (chunk: string) => void): LLMResponse;
+type FetchLike = (url: string, init: any) => Promise<{
+    ok: boolean;
+    status: number;
+    statusText?: string;
+    text: () => Promise<string>;
+    json: () => Promise<any>;
+}>;
+/**
+ * Call Bedrock via the runtime Converse REST endpoint using a Bedrock API key
+ * (bearer token). No IAM env vars are required. The token is sent ONLY in the
+ * Authorization header and is never logged or included in error messages.
+ *
+ * `fetchImpl` is injectable for testing; defaults to global fetch.
+ */
+export declare function callBedrockWithBearer(params: CallLLMParams, token: string, fetchImpl?: FetchLike): Promise<LLMResponse>;
 export declare function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse>;
+export {};

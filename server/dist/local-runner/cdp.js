@@ -59,20 +59,57 @@ export class CdpSession {
         }
     }
 }
+/**
+ * Clear, actionable error when Chrome is not listening on the debug port.
+ * The local runner ATTACHES to an existing Chrome (it never launches its own),
+ * so the user must start Chrome with --remote-debugging-port themselves.
+ */
+export function formatChromeUnreachableError(debugPort) {
+    return [
+        `Chrome is not running with --remote-debugging-port=${debugPort}.`,
+        `Start Chrome with:`,
+        `  chrome.exe --remote-debugging-port=${debugPort} --user-data-dir="D:\\Code\\Git\\job_apply\\chrome-local-agent"`,
+        `(Use a real, VISIBLE Chrome window so you can watch the automation.)`,
+    ].join("\n");
+}
+/**
+ * Verify Chrome is reachable on the debug port and return its current targets.
+ * Throws a formatted, actionable error if it cannot be reached.
+ */
+export async function preflightChrome(debugPort, fetchImpl) {
+    const doFetch = (fetchImpl ?? globalThis.fetch);
+    let res;
+    try {
+        res = await doFetch(`http://127.0.0.1:${debugPort}/json/list`);
+    }
+    catch {
+        throw new Error(formatChromeUnreachableError(debugPort));
+    }
+    if (!res.ok)
+        throw new Error(formatChromeUnreachableError(debugPort));
+    return (await res.json());
+}
+/** Open a NEW visible Chrome tab for the given URL via /json/new. */
+export async function createNewTab(debugPort, url, fetchImpl) {
+    const doFetch = (fetchImpl ?? globalThis.fetch);
+    const res = await doFetch(`http://127.0.0.1:${debugPort}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
+    if (!res.ok) {
+        throw new Error(`Failed to open a new Chrome tab for ${url} on port ${debugPort}. ${formatChromeUnreachableError(debugPort)}`);
+    }
+    return (await res.json());
+}
+/** Pick the first debuggable page target (visible tab) from a target list. */
+export function pickPageTarget(targets) {
+    return targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl) ?? targets[0];
+}
 export async function createOrAttachTarget(debugPort, url) {
-    const base = `http://127.0.0.1:${debugPort}`;
+    // Preflight first so an unreachable Chrome produces a clear, actionable error.
+    const targets = await preflightChrome(debugPort);
     if (url) {
-        const res = await fetch(`${base}/json/new?${encodeURIComponent(url)}`, { method: "PUT" });
-        if (res.ok)
-            return await res.json();
+        return await createNewTab(debugPort, url);
     }
-    const targetsRes = await fetch(`${base}/json/list`);
-    if (!targetsRes.ok) {
-        throw new Error(`Could not connect to Chrome on port ${debugPort}. Start Chrome with --remote-debugging-port=${debugPort}.`);
-    }
-    const targets = await targetsRes.json();
-    const page = targets.find((t) => t.type === "page" && t.webSocketDebuggerUrl);
-    if (!page)
+    const page = pickPageTarget(targets);
+    if (!page || !page.webSocketDebuggerUrl)
         throw new Error("No debuggable Chrome page target found.");
     return page;
 }

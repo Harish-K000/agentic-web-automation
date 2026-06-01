@@ -36,9 +36,11 @@ function useConfig() {
     const anthropic = PROVIDERS.anthropic;
     const bedrock = PROVIDERS.bedrock;
     const deepseek = PROVIDERS.deepseek;
+    const gemini = PROVIDERS.gemini;
     const anthropicKey = keys.anthropic;
     const bedrockKey = keys.bedrock;
     const deepseekKey = keys.deepseek;
+    const geminiKey = keys.gemini || keys.google;
     if (hasOAuth) {
       for (const model of anthropic.models) {
         models.push({
@@ -83,6 +85,18 @@ function useConfig() {
           modelId: model.id,
           baseUrl: deepseek.baseUrl,
           apiKey: deepseekKey,
+          authMethod: "api_key"
+        });
+      }
+    }
+    if (geminiKey) {
+      for (const model of gemini.models) {
+        models.push({
+          name: model.name,
+          provider: "gemini",
+          modelId: model.id,
+          baseUrl: gemini.baseUrl,
+          apiKey: geminiKey,
           authMethod: "api_key"
         });
       }
@@ -1260,6 +1274,27 @@ function ConnectionsTab({
             value: localKeys.deepseek || "",
             onInput: (e) => setLocalKeys({ ...localKeys, deepseek: e.target.value }),
             placeholder: "sk-..."
+          }
+        )
+      ] })
+    ] }),
+    /* @__PURE__ */ u("hr", {}),
+    /* @__PURE__ */ u("div", { class: "provider-section", children: [
+      /* @__PURE__ */ u("h4", { children: "Google AI Studio API key" }),
+      /* @__PURE__ */ u("p", { class: "provider-desc", children: [
+        "Use ",
+        /* @__PURE__ */ u("code", { children: "gemini-3-flash-preview" }),
+        " from AI Studio. The Gemini adapter supports screenshots and function calling, but streaming is disabled in this build."
+      ] }),
+      /* @__PURE__ */ u("div", { class: "api-key-input", children: [
+        /* @__PURE__ */ u("label", { children: "Gemini API Key" }),
+        /* @__PURE__ */ u(
+          "input",
+          {
+            type: "password",
+            value: localKeys.gemini || "",
+            onInput: (e) => setLocalKeys({ ...localKeys, gemini: e.target.value }),
+            placeholder: "AIza..."
           }
         )
       ] })

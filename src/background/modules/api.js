@@ -3,7 +3,7 @@
  * Handles API calls, streaming responses, and configuration.
  */
 
-import { getToolsForUrl } from '../../tools/definitions.js';
+import { filterClaudeOnlyTools, getToolsForUrl } from '../../tools/definitions.js';
 import { buildSystemPrompt } from './system-prompt.js';
 import { DOMAIN_SKILLS } from './domain-skills.js';
 import { createProvider } from './providers/provider-factory.js';
@@ -80,6 +80,12 @@ export function setConfig(newConfig) {
 
 function getProviderName(callConfig) {
   return createProvider(callConfig.apiBaseUrl || '', callConfig).getName();
+}
+
+function getToolsForProvider(currentUrl, provider, disableTools = false) {
+  if (disableTools) return [];
+  const tools = getToolsForUrl(currentUrl);
+  return provider.isClaudeModel() ? tools : filterClaudeOnlyTools(tools);
 }
 
 function resolveConfigWithTier(baseConfig, modelTier) {
@@ -187,7 +193,7 @@ export function getApiCallCount() {
  */
 export function isClaudeProvider() {
   const provider = createProvider(config.apiBaseUrl || '', config);
-  return provider.getName() === 'anthropic';
+  return provider.isClaudeModel();
 }
 
 /**
@@ -202,6 +208,63 @@ const MODEL_TIER_MAP = {
 
 function buildEffectiveConfig(overrides = {}) {
   return { ...config, ...overrides };
+}
+
+/**
+ * Build the exact provider request payload without sending it.
+ *
+ * This is a dry-run test hook for inspecting what the LLM would receive:
+ * system prompt, message history, available tool schemas, provider-specific
+ * message/tool conversion, model, URL, and streaming flag.
+ *
+ * It intentionally does not call loadConfig(), fetch(), relay, or native host.
+ * Pass configOverride when running outside the extension storage context.
+ */
+export function buildLLMRequestPayloadPreview({
+  messages = [],
+  currentUrl = null,
+  useStreaming = false,
+  configOverride = {},
+  modelOverride = null,
+  disableTools = false,
+  includeToolNames = null,
+  excludeToolNames = null,
+} = {}) {
+  const effectiveConfig = buildEffectiveConfig({
+    ...configOverride,
+    ...(modelOverride ? { model: modelOverride } : {}),
+  });
+  effectiveConfig.disableTools = disableTools === true;
+
+  const provider = createProvider(effectiveConfig.apiBaseUrl || '', effectiveConfig);
+  const isClaudeModel = provider.isClaudeModel();
+  const systemPrompt = buildSystemPrompt({ isClaudeModel });
+  let tools = getToolsForProvider(currentUrl, provider, effectiveConfig.disableTools);
+  if (Array.isArray(includeToolNames) && includeToolNames.length > 0) {
+    const include = new Set(includeToolNames);
+    tools = tools.filter(tool => include.has(tool.name));
+  }
+  if (Array.isArray(excludeToolNames) && excludeToolNames.length > 0) {
+    const exclude = new Set(excludeToolNames);
+    tools = tools.filter(tool => !exclude.has(tool.name));
+  }
+  const requestBody = provider.buildRequestBody(messages, systemPrompt, tools, useStreaming);
+  const apiUrl = provider.buildUrl(useStreaming);
+
+  return {
+    provider: provider.getName(),
+    isClaudeModel,
+    model: effectiveConfig.model,
+    apiUrl,
+    useStreaming,
+    currentUrl,
+    toolCount: tools.length,
+    toolNames: tools.map(tool => tool.name),
+    systemPrompt,
+    tools,
+    messages,
+    requestBody,
+  };
 }
 
 /**
@@ -425,9 +488,9 @@ function getNativeHostPort() {
  */
 async function callLLMThroughRelayProxy(messages, onTextChunk = null, log = () => {}, currentUrl = null, callConfig = config) {
   const provider = createProvider(callConfig.apiBaseUrl || '', callConfig);
-  const isClaudeModel = provider.getName() === 'anthropic';
+  const isClaudeModel = provider.isClaudeModel();
   const systemPrompt = buildSystemPrompt({ isClaudeModel });
-  const tools = callConfig.disableTools ? [] : getToolsForUrl(currentUrl);
+  const tools = getToolsForProvider(currentUrl, provider, callConfig.disableTools);
 
   // Always stream for OAuth (required by Claude Code credentials)
   const requestBody = provider.buildRequestBody(messages, systemPrompt, tools, true);
@@ -559,13 +622,13 @@ async function callLLMThroughProxy(messages, onTextChunk = null, log = () => {},
  */
 async function callLLMThroughProxyOnce(messages, onTextChunk = null, log = () => {}, currentUrl = null, callConfig = config) {
   const provider = createProvider(callConfig.apiBaseUrl || '', callConfig);
-  const isClaudeModel = provider.getName() === 'anthropic';
+  const isClaudeModel = provider.isClaudeModel();
   const systemPrompt = buildSystemPrompt({ isClaudeModel });
   const useStreaming = onTextChunk !== null;
 
   // Filter tools based on current URL (hides domain-specific tools on non-matching sites)
   // Always use getToolsForUrl to ensure _domains property is stripped (API rejects unknown properties)
-  const tools = callConfig.disableTools ? [] : getToolsForUrl(currentUrl);
+  const tools = getToolsForProvider(currentUrl, provider, callConfig.disableTools);
 
   const requestBody = provider.buildRequestBody(messages, systemPrompt, tools, useStreaming);
   const apiUrl = provider.buildUrl(useStreaming);
@@ -844,7 +907,7 @@ export async function callLLM(messages, onTextChunk = null, log = () => {}, curr
   // The provider decides whether it's a Claude model (Kimi-on-Bedrock and DeepSeek are not).
   const activeProvider = provider;
   const activeSystemPrompt = buildSystemPrompt({ isClaudeModel: activeProvider.isClaudeModel() });
-  const activeTools = effectiveConfig.disableTools ? [] : getToolsForUrl(currentUrl);
+  const activeTools = getToolsForProvider(currentUrl, activeProvider, effectiveConfig.disableTools);
   const activeRequestBody = activeProvider.buildRequestBody(messages, activeSystemPrompt, activeTools, useStreaming);
   const activeApiUrl = activeProvider.buildUrl(useStreaming);
 
@@ -927,8 +990,8 @@ export async function callLLM(messages, onTextChunk = null, log = () => {}, curr
     }
 
     const duration = Date.now() - startTime;
-    await log('API', `#${callNumber} ${config.model} → ${result.stop_reason}`, {
-      model: config.model,
+    await log('API', `#${callNumber} ${effectiveConfig.model} → ${result.stop_reason}`, {
+      model: effectiveConfig.model,
       messages: messages.length,
       stopReason: result.stop_reason,
       tokens: result.usage,

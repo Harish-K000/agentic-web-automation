@@ -541,7 +541,7 @@ export function serializeDomTree(root, options = {}) {
   const freshPopups = popupRoots.filter(p => p.backendNodeId && !hoistedDialogIds.has(p.backendNodeId));
   if (freshPopups.length > 0) {
     inDialogPass = true;
-    lines.push('=== OPEN DROPDOWN / OPTION LIST — to choose, click the option BY ITS [ref] below; do NOT retype the field or press Enter ===');
+    lines.push('=== OPEN DROPDOWN / OPTION LIST — PREFER select_option({ ref|widgetId|fieldLabel, value }) to pick by text in one call (it handles virtualized/portaled lists + verifies). Only if you select manually: click the option BY ITS [ref] below; do NOT retype the field or press Enter. If the list looks virtualized (few rows but aria-setsize is large), do NOT scroll-click manually — use select_option, which scrolls safely. ===');
     charCount += 120;
     for (const p of freshPopups) {
       hoistedDialogIds.add(p.backendNodeId);
