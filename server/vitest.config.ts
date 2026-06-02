@@ -4,9 +4,11 @@ export default defineConfig({
   test: {
     root: '.',
     include: [
-      'test/**/*.test.ts',
-      'src/browser-agent/**/*.test.ts',
-      'src/local-runner/**/*.test.ts',
+      'src/browser/**/*.test.ts',
+      'src/perception/**/*.test.ts',
+      'src/action/**/*.test.ts',
+      'src/agent/**/*.test.ts',
+      'src/domain/**/*.test.ts',
     ],
   },
 });

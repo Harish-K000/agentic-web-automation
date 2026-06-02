@@ -1,121 +1,240 @@
 /**
- * Model-facing tool definitions.
+ * agent/tools.ts — the tool schemas the LLM sees in the ONE agentic loop.
  *
- * After the browser-agent refactor, the LLM is exposed ONLY to high-level
- * tools. The low-level browser tools (read_page, find, form_input, computer,
- * inspect_ui, select_option, run_script, verify_action, javascript_tool, and
- * screenshot tools) are NO LONGER model-facing — they are internal-only and
- * owned by the browser-agent orchestrator/adapters in
- * `server/src/browser-agent/`.
+ * Generic tools: read_state, fill, click, select_option, navigate, scroll, done, stop.
+ * Domain tools:  resolve_profile_value (deterministic lookup, no LLM).
  *
- * Rationale: letting the model decide whether to call read_page / computer /
- * select_option / screenshot caused infinite loops on overlays, portaled
- * dropdowns, and virtualized lists. The orchestrator now owns perception,
- * planning, action, and verification. The model only states intent.
- *
- * See server/src/browser-agent/runtime.ts for the implementation each tool
- * maps to.
+ * Every element argument is the stable numeric backendNodeId from the snapshot.
  */
 
 import type { Tool } from "../llm/client.js";
+import { ALL_INTENTS } from "../domain/value-resolver.js";
 
 export const AGENT_TOOLS: Tool[] = [
   {
-    name: "browser_run_task",
-    description: `Run a browser automation task. An internal runtime owns the real Chrome browser (with the user's logins) and autonomously perceives the page, plans semantic actions, executes them, and verifies the result. It is specifically hardened for job-application flows (Workday, Greenhouse, Lever) — overlays, portaled dropdowns, virtualized option lists, remote-search prompts, nested menus, and fuzzy option matching are all handled internally.
-
-You do NOT control clicks/typing/reading — just describe the task and provide context (profile data, answers). The runtime returns one of:
-  - "complete" — task finished; details in "answer".
-  - "blocked" — needs your input. "blocker" describes why (e.g. ambiguous dropdown match with candidates, missing profile value, sign-in required, final-submit confirmation). Call browser_continue with the answer.
-  - "max_steps" / "error" — could not finish.
-
-WHEN TO USE: filling and submitting job applications, navigating multi-step ATS wizards, any task on a real signed-in website.`,
+    name: "read_state",
+    description:
+      "Return the current page state as an indexed list of form elements and buttons. " +
+      "Call this when you need a fresh view after navigation or DOM changes.",
+    input_schema: { type: "object", properties: {}, required: [] },
+  },
+  {
+    name: "fill",
+    description: "Fill a text input, textarea, or search field by its numeric id.",
     input_schema: {
       type: "object",
       properties: {
-        task: {
-          type: "string",
-          description: "What to accomplish, e.g. 'Apply to this Workday job using my profile'.",
-        },
-        url: {
-          type: "string",
-          description: "Starting URL (e.g. the job posting). Optional if already on the right page.",
-        },
-        context: {
-          type: "string",
-          description: "All information the runtime may need: profile field values, answers to screening questions, file paths for resume/cover letter, tone/preferences.",
-        },
+        id: { type: "number", description: "Element id from the page state (backendNodeId)" },
+        value: { type: "string", description: "The text value to fill" },
       },
-      required: ["task"],
+      required: ["id", "value"],
     },
   },
   {
-    name: "browser_continue",
-    description: `Resume a blocked session by answering the runtime's question. Use this after browser_run_task (or a prior browser_continue) returns status "blocked" — the "blocker" field tells you what is needed (e.g. choose among ambiguous dropdown candidates, supply a missing field value, confirm a final submit). Your message is fed back into the runtime and it resumes from where it stopped.`,
+    name: "click",
+    description:
+      "Click an element (button, link, checkbox, radio). " +
+      "The safety policy blocks final-submit buttons automatically.",
     input_schema: {
       type: "object",
       properties: {
-        session_id: {
-          type: "string",
-          description: "The session id returned by browser_run_task.",
-        },
-        message: {
-          type: "string",
-          description: "Your answer/guidance to unblock the runtime (e.g. the correct option, the missing value, 'yes, submit').",
-        },
+        id: { type: "number", description: "Element id from the page state (backendNodeId)" },
       },
-      required: ["session_id", "message"],
+      required: ["id"],
     },
   },
   {
-    name: "browser_status",
-    description: `Check the status of one or all browser sessions. Returns each session's state (idle/running/complete/blocked/error/stopped), the last answer, any active blocker, and the step count. Call with no session_id to list all sessions.`,
+    name: "select_option",
+    description: "Select an option in a dropdown (<select>) or ARIA listbox/combobox by value or label text.",
     input_schema: {
       type: "object",
       properties: {
-        session_id: {
-          type: "string",
-          description: "Optional. A specific session to inspect. Omit to list all sessions.",
-        },
+        id: { type: "number", description: "Element id of the select/combobox" },
+        value: { type: "string", description: "Option value or visible label text to select" },
+      },
+      required: ["id", "value"],
+    },
+  },
+  {
+    name: "navigate",
+    description: "Navigate to a URL.",
+    input_schema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Absolute URL to navigate to" },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "scroll",
+    description: "Scroll an element into view, or scroll the whole page up/down.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element id to scroll to (omit to scroll the page)" },
+        direction: { type: "string", enum: ["down", "up"], description: "Page scroll direction (default: down)" },
       },
       required: [],
     },
   },
   {
-    name: "browser_stop",
-    description: `Stop a running browser session and optionally remove it. Use this to cancel a task that is taking too long or that you no longer need.`,
+    name: "resolve_profile_value",
+    description:
+      "Look up the applicant's profile value for a field intent (e.g. 'firstName', 'email', 'city'). " +
+      "Always call this before fill() — never guess values.",
     input_schema: {
       type: "object",
       properties: {
-        session_id: {
+        intent: {
           type: "string",
-          description: "The session id to stop.",
-        },
-        remove: {
-          type: "boolean",
-          description: "If true, also delete the session record. Default false.",
+          enum: ALL_INTENTS,
+          description: "The semantic intent of the field",
         },
       },
-      required: ["session_id"],
+      required: ["intent"],
+    },
+  },
+  {
+    name: "done",
+    description:
+      "Signal that the current page is fully filled and the advance button has been clicked. " +
+      "The loop takes a fresh snapshot to confirm.",
+    input_schema: {
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "Brief completion note" },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "stop",
+    description:
+      "Stop the run with a structured reason: sensitive fields, final-submit gates, " +
+      "loop-guard trips, missing profile values, CAPTCHA, unexpected states.",
+    input_schema: {
+      type: "object",
+      properties: {
+        reason: { type: "string", description: "Human-readable explanation" },
+        error_code: {
+          type: "string",
+          enum: [
+            "SENSITIVE_DATA_REQUIRED",
+            "FINAL_SUBMIT_CONFIRMATION_REQUIRED",
+            "USER_INPUT_REQUIRED",
+            "LOOP_GUARD_STOPPED",
+            "EMAIL_CREDENTIALS_REQUIRED",
+            "OVERLAY_BLOCKING",
+            "AUTH_REQUIRED",
+          ],
+        },
+        field: { type: "string", description: "Field label that triggered the stop (if applicable)" },
+      },
+      required: ["reason", "error_code"],
     },
   },
 ];
 
-/**
- * Developer-only tool — NOT included in AGENT_TOOLS by default. Surface it only
- * behind a debug flag. Returns the internal orchestrator step trace for a
- * session (perception snapshots, semantic actions, verification results).
- */
-export const DEBUG_TOOLS: Tool[] = [
+// ---------------------------------------------------------------------------
+// Workday domain tools (deterministic — no LLM inside)
+// ---------------------------------------------------------------------------
+
+export const WORKDAY_TOOLS: Tool[] = [
   {
-    name: "browser_debug_state",
-    description: `(Developer only) Return the internal step trace for a session: active-layer snapshots, the semantic actions the orchestrator chose, and verification results. Use only for debugging the runtime — not for normal task flow.`,
+    name: "workday_start_application",
+    description:
+      "Navigate to the Workday job's /apply URL and click 'Apply Manually'. " +
+      "Call this when you see the 'Start Your Application' modal or are on a Workday job details page.",
     input_schema: {
       type: "object",
       properties: {
-        session_id: { type: "string", description: "The session id to inspect." },
+        url: { type: "string", description: "Current Workday job URL (will be rewritten to /apply if needed)" },
       },
-      required: ["session_id"],
+      required: ["url"],
+    },
+  },
+  {
+    name: "workday_fill",
+    description:
+      "Fill a Workday text field using React-compatible insertText events. " +
+      "Prefer this over fill() for Workday inputs.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element backendNodeId from the page state" },
+        value: { type: "string", description: "Text to fill" },
+      },
+      required: ["id", "value"],
+    },
+  },
+  {
+    name: "workday_search_prompt",
+    description:
+      "For Workday fields that require typing + Enter to trigger a remote search " +
+      "(school, company, degree, field of study): type searchText, press Enter, wait for results, " +
+      "and click the best match.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element backendNodeId of the search input" },
+        search_text: { type: "string", description: "Short query to type (3–12 chars)" },
+        target_value: { type: "string", description: "Full target value to match in results" },
+      },
+      required: ["id", "search_text", "target_value"],
+    },
+  },
+  {
+    name: "workday_select_phone_code",
+    description: "Select the country calling code from Workday's virtualized phone-code dropdown.",
+    input_schema: {
+      type: "object",
+      properties: {
+        value: { type: "string", description: "Country code to select, e.g. 'United States of America (+1)'" },
+      },
+      required: ["value"],
+    },
+  },
+  {
+    name: "workday_save_continue",
+    description:
+      "Click the Workday 'Save and Continue' / 'Next' button to advance to the next step.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element backendNodeId (optional; found by label if omitted)" },
+      },
+      required: [],
+    },
+  },
+  {
+    name: "workday_select_radio",
+    description: "Select a Yes/No radio button by its field label and semantic answer.",
+    input_schema: {
+      type: "object",
+      properties: {
+        field_label: { type: "string", description: "The question label, e.g. 'Are you legally authorized to work?'" },
+        answer: { type: "string", enum: ["yes", "no"], description: "yes or no" },
+      },
+      required: ["field_label", "answer"],
+    },
+  },
+  {
+    name: "verify_email",
+    description:
+      "Fetch the latest verification email (OTP code or magic link) from Gmail IMAP and " +
+      "return it so you can fill the code field or navigate the magic link. " +
+      "Requires GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD env vars.",
+    input_schema: {
+      type: "object",
+      properties: {
+        company: { type: "string", description: "Company name hint for email matching" },
+        job_title: { type: "string", description: "Job title hint for email matching" },
+      },
+      required: [],
     },
   },
 ];
+
+/** All tools the LLM sees in a Workday job application run. */
+export const ALL_TOOLS: Tool[] = [...AGENT_TOOLS, ...WORKDAY_TOOLS];

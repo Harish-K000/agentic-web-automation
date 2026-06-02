@@ -1,0 +1,334 @@
+/**
+ * action/act.ts — execute browser actions by backendNodeId.
+ *
+ * Addressing by backendNodeId (resolved via DOM.resolveNode) pierces closed
+ * shadow roots and same-process iframes natively — no page-context selector
+ * needed. For OOPIF the caller passes the appropriate session for that frame.
+ *
+ * Self-heal: when DOM.resolveNode fails (element recycled after re-render),
+ * the caller supplies role+label hints; we scan the current snapshot for a
+ * fresh match and retry once. Pattern from Hanzi extension element-resolver.js.
+ *
+ * Reference: browser-use actor/element.py, Hanzi element-resolver.js (patterns only).
+ */
+
+import type { CdpLike } from "../browser/cdp.js";
+
+export interface ActResult {
+  ok: boolean;
+  output: string;
+}
+
+export interface SelfHealHints {
+  role?: string;
+  label?: string;
+  tag?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Fill a text field (React-compatible)
+// ---------------------------------------------------------------------------
+
+/**
+ * Fill a text/search/textarea field.
+ * Uses the native-value-setter React trick + input+change events so React
+ * state updates. Falls back to Input.insertText after focusing.
+ */
+export async function fillField(
+  cdp: CdpLike,
+  backendNodeId: number,
+  value: string,
+  hints?: SelfHealHints,
+): Promise<ActResult> {
+  const objectId = await resolveNode(cdp, backendNodeId, hints);
+  if (!objectId) {
+    return { ok: false, output: `Cannot resolve element ${backendNodeId}` };
+  }
+
+  try {
+    // Scroll into view first
+    await scrollIntoView(cdp, backendNodeId);
+
+    // React-compatible value setter: set native value, fire input + change
+    const res = await cdp.send<any>("Runtime.callFunctionOn", {
+      objectId,
+      returnByValue: true,
+      awaitPromise: true,
+      functionDeclaration: `function(val) {
+        try {
+          // Focus
+          this.focus();
+          // React native value setter (bypasses React's synthetic handler)
+          const proto = Object.getPrototypeOf(this);
+          const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+          if (setter) {
+            setter.call(this, val);
+          } else {
+            this.value = val;
+          }
+          // Fire events React and vanilla JS both listen to
+          this.dispatchEvent(new Event('input', { bubbles: true }));
+          this.dispatchEvent(new Event('change', { bubbles: true }));
+          return { ok: true, got: this.value };
+        } catch(e) {
+          return { ok: false, error: String(e) };
+        }
+      }`,
+      arguments: [{ value }],
+    });
+
+    const v = res?.result?.value;
+    if (v?.ok) return { ok: true, output: `Filled with "${value}"` };
+
+    // Fallback: Input.insertText after select-all
+    await focusAndInsert(cdp, objectId, value);
+    return { ok: true, output: `Filled (insertText) with "${value}"` };
+  } catch (e: any) {
+    return { ok: false, output: `Fill failed: ${e?.message ?? e}` };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Click an element
+// ---------------------------------------------------------------------------
+
+export async function clickElement(
+  cdp: CdpLike,
+  backendNodeId: number,
+  hints?: SelfHealHints,
+): Promise<ActResult> {
+  const objectId = await resolveNode(cdp, backendNodeId, hints);
+  if (!objectId) {
+    return { ok: false, output: `Cannot resolve element ${backendNodeId}` };
+  }
+
+  try {
+    await scrollIntoView(cdp, backendNodeId);
+
+    // Get center coordinates from box model
+    const coords = await getCenter(cdp, backendNodeId);
+    if (coords) {
+      await dispatchMouseClick(cdp, coords.x, coords.y);
+      return { ok: true, output: `Clicked at (${coords.x.toFixed(0)}, ${coords.y.toFixed(0)})` };
+    }
+
+    // Fallback: Runtime.callFunctionOn this.click()
+    await cdp.send("Runtime.callFunctionOn", {
+      objectId,
+      returnByValue: true,
+      functionDeclaration: "function() { if (typeof this.click === 'function') this.click(); return true; }",
+    });
+    return { ok: true, output: "Clicked (JS fallback)" };
+  } catch (e: any) {
+    return { ok: false, output: `Click failed: ${e?.message ?? e}` };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Select option in a <select> or ARIA listbox
+// ---------------------------------------------------------------------------
+
+export async function selectOption(
+  cdp: CdpLike,
+  backendNodeId: number,
+  value: string,
+  hints?: SelfHealHints,
+): Promise<ActResult> {
+  const objectId = await resolveNode(cdp, backendNodeId, hints);
+  if (!objectId) return { ok: false, output: `Cannot resolve element ${backendNodeId}` };
+
+  try {
+    await scrollIntoView(cdp, backendNodeId);
+
+    const res = await cdp.send<any>("Runtime.callFunctionOn", {
+      objectId,
+      returnByValue: true,
+      functionDeclaration: `function(val) {
+        // Native <select>
+        if (this.tagName === 'SELECT') {
+          const opts = Array.from(this.options);
+          const opt = opts.find(o => o.value === val || o.text.trim() === val ||
+            o.text.toLowerCase().includes(val.toLowerCase()));
+          if (opt) {
+            this.value = opt.value;
+            this.dispatchEvent(new Event('change', { bubbles: true }));
+            return { ok: true };
+          }
+          return { ok: false, msg: 'option not found' };
+        }
+        // ARIA combobox / listbox: open then click matching option
+        this.click();
+        return { ok: true, needsSearch: true };
+      }`,
+      arguments: [{ value }],
+    });
+
+    const v = res?.result?.value;
+    if (v?.ok && !v.needsSearch) return { ok: true, output: `Selected "${value}"` };
+
+    // For ARIA widgets: wait briefly for the dropdown to open, then click the option
+    await sleep(300);
+    const clicked = await cdp.send<any>("Runtime.evaluate", {
+      expression: `(function(val) {
+        const opts = document.querySelectorAll('[role="option"], [role="menuitem"]');
+        for (const o of opts) {
+          if (o.textContent.trim().toLowerCase().includes(val.toLowerCase())) {
+            o.click();
+            return true;
+          }
+        }
+        return false;
+      })(${JSON.stringify(value)})`,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+
+    return clicked?.result?.value
+      ? { ok: true, output: `Selected ARIA option "${value}"` }
+      : { ok: false, output: `Option "${value}" not found in dropdown` };
+  } catch (e: any) {
+    return { ok: false, output: `Select failed: ${e?.message ?? e}` };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Scroll element or whole page
+// ---------------------------------------------------------------------------
+
+export async function scrollElement(
+  cdp: CdpLike,
+  backendNodeId?: number,
+  direction: "down" | "up" = "down",
+): Promise<ActResult> {
+  if (backendNodeId) {
+    await scrollIntoView(cdp, backendNodeId);
+    return { ok: true, output: `Scrolled element ${backendNodeId} into view` };
+  }
+  const delta = direction === "down" ? 600 : -600;
+  await cdp.send("Runtime.evaluate", {
+    expression: `window.scrollBy(0, ${delta})`,
+    returnByValue: true,
+  }).catch(() => {});
+  return { ok: true, output: `Scrolled page ${direction}` };
+}
+
+// ---------------------------------------------------------------------------
+// Internals
+// ---------------------------------------------------------------------------
+
+async function resolveNode(
+  cdp: CdpLike,
+  backendNodeId: number,
+  hints?: SelfHealHints,
+): Promise<string | null> {
+  try {
+    const resolved = await cdp.send<any>("DOM.resolveNode", { backendNodeId });
+    if (resolved?.object?.objectId) return resolved.object.objectId;
+  } catch {
+    // fall through to self-heal
+  }
+
+  if (!hints?.role && !hints?.label && !hints?.tag) return null;
+
+  // Self-heal: scan current AX tree for role+label match
+  return selfHeal(cdp, hints);
+}
+
+async function selfHeal(cdp: CdpLike, hints: SelfHealHints): Promise<string | null> {
+  const role = (hints.role ?? "").replace(/['"\\]/g, "");
+  const label = (hints.label ?? "").slice(0, 80).replace(/['"\\\n]/g, "");
+  const tag = (hints.tag ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "");
+
+  const selParts: string[] = [];
+  if (role) selParts.push(`[role="${role}"]`);
+  if (tag) selParts.push(tag);
+  if (selParts.length === 0) return null;
+
+  const expr = `(function() {
+    var role = ${JSON.stringify(role)};
+    var label = ${JSON.stringify(label.toLowerCase())};
+    var sel = ${JSON.stringify(selParts.join(","))};
+    var nodes = document.querySelectorAll(sel);
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      var r = n.getBoundingClientRect();
+      if (!(r && r.width > 0 && r.height > 0)) continue;
+      var name = (n.getAttribute('aria-label') || n.textContent || '').toLowerCase().trim();
+      if (!label || name.includes(label)) return n;
+    }
+    return null;
+  })()`;
+
+  try {
+    const evalRes = await cdp.send<any>("Runtime.evaluate", {
+      expression: expr,
+      returnByValue: false,
+      awaitPromise: false,
+    });
+    const objectId = evalRes?.result?.objectId;
+    if (!objectId) return null;
+    // Get fresh backendNodeId (we don't need it here — objectId is enough for callFunctionOn)
+    return objectId;
+  } catch {
+    return null;
+  }
+}
+
+async function scrollIntoView(cdp: CdpLike, backendNodeId: number): Promise<void> {
+  try {
+    await cdp.send("DOM.scrollIntoViewIfNeeded", { backendNodeId });
+  } catch {
+    // Best-effort; if the element isn't found, act will still try
+  }
+}
+
+async function getCenter(
+  cdp: CdpLike,
+  backendNodeId: number,
+): Promise<{ x: number; y: number } | null> {
+  try {
+    const box = await cdp.send<any>("DOM.getBoxModel", { backendNodeId });
+    const quad = box?.model?.content as number[] | undefined;
+    if (quad && quad.length >= 8) {
+      return {
+        x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4,
+        y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4,
+      };
+    }
+  } catch {
+    // no box model
+  }
+  return null;
+}
+
+async function dispatchMouseClick(cdp: CdpLike, x: number, y: number): Promise<void> {
+  const base = { x, y, button: "left", clickCount: 1 } as const;
+  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseMoved" });
+  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mousePressed" });
+  await cdp.send("Input.dispatchMouseEvent", { ...base, type: "mouseReleased" });
+}
+
+async function focusAndInsert(cdp: CdpLike, objectId: string, value: string): Promise<void> {
+  // Focus
+  await cdp.send("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: "function() { this.focus(); }",
+  }).catch(() => {});
+
+  // Select all + insert
+  await cdp.send("Input.dispatchKeyEvent", {
+    type: "keyDown", modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65,
+  }).catch(() => {});
+  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, key: "a" }).catch(() => {});
+  await cdp.send("Input.insertText", { text: value });
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
