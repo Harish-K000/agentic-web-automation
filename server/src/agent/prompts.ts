@@ -88,11 +88,14 @@ export function buildPrevState(snapshot: Snapshot): PrevState {
 
 /** Render one element line (without the change marker). */
 function elementLine(el: SnapshotElement): string {
+  // Surface the input type for non-plain inputs — especially file, so the LLM
+  // uses upload_file instead of click() (a file input often reports role=button).
+  const typ = el.inputType && el.inputType !== "text" ? ` type=${JSON.stringify(el.inputType)}` : "";
   const req = el.required ? " required=true" : "";
   const inv = el.invalid ? " invalid=true" : "";
   const val = el.value ? ` value=${JSON.stringify(el.value)}` : ' value=""';
   const dis = el.disabled ? " (disabled)" : "";
-  return `[${el.id}] ${el.role || el.tag} "${el.label}"${req}${inv}${val}${dis}`;
+  return `[${el.id}] ${el.role || el.tag} "${el.label}"${typ}${req}${inv}${val}${dis}`;
 }
 
 /** Compute the trailing change marker(s) for an element vs the previous step. */

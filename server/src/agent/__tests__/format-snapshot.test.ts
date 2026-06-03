@@ -58,6 +58,20 @@ describe("formatSnapshot — change markers", () => {
   });
 });
 
+describe("formatSnapshot — input type", () => {
+  it("emits type for a file input so the LLM uses upload_file, not click", () => {
+    const out = formatSnapshot(snap([el({ id: 7, role: "button", label: "Upload Resume", inputType: "file" })]));
+    const line = out.split("\n").find((l) => l.startsWith("[7]"))!;
+    expect(line).toContain('type="file"');
+  });
+
+  it("does not clutter plain text inputs with a type", () => {
+    const out = formatSnapshot(snap([el({ id: 8, label: "Name", inputType: "text" })]));
+    const line = out.split("\n").find((l) => l.startsWith("[8]"))!;
+    expect(line).not.toContain("type=");
+  });
+});
+
 describe("formatSnapshot — size cap", () => {
   it("collapses filled-stable fields above the threshold, keeps actionable ones", () => {
     const elements: SnapshotElement[] = [];

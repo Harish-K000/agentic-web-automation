@@ -427,7 +427,7 @@ async function dispatch(
         sessionStart: start,
         company: input.company ? String(input.company) : undefined,
         jobTitle: input.job_title ? String(input.job_title) : undefined,
-        platform: snap.url.includes("myworkday") ? "workday" : undefined,
+        platform: undefined,
         applicationUrl: snap.url,
       });
       if (result.status === "blocked") {
