@@ -15,6 +15,7 @@
  */
 
 import type { CdpLike } from "../browser/cdp.js";
+import { captureSnapshot } from "../perception/snapshot.js";
 
 // ---------------------------------------------------------------------------
 // Fuzzy matching (ported from browser-agent/util/fuzzy.ts)
@@ -107,195 +108,224 @@ export async function selectFromVirtualList(
   listSelector: string | null,
   target: string,
 ): Promise<VirtualListResult> {
-  // Step 1: find container
-  const findRes = await evaluate<{
-    found: boolean;
-    containerId?: string;
-    rowHeight?: number;
-    totalRows?: number;
-    visibleCount?: number;
-    sizeKnown?: boolean;
-  }>(cdp, buildFindContainerScript(listSelector));
-
-  if (!findRes?.found) {
+  // Step 1: resolve the container to a live objectId. Every subsequent op runs
+  // via callFunctionOn(objectId), so a container inside a shadow root works (no
+  // document.querySelector), and there's no stale window cache.
+  const objectId = await resolveContainer(cdp, listSelector);
+  if (!objectId) {
     return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: `No virtualized list container found` };
   }
 
-  const { containerId, rowHeight = 32, totalRows = 0, visibleCount = 8, sizeKnown = true } = findRes;
-  if (!containerId || totalRows === 0) {
-    return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: "List is empty or not open" };
-  }
-
-  // Step 2: scan all rows
-  const seenOptions = new Map<number, string>();
-  const windowSize = Math.max(visibleCount, 8);
-
-  for (let iter = 0; iter < MAX_SCROLL_ITER; iter++) {
-    const scrollPos = iter * Math.floor(windowSize * 0.7);
-    // When the total is known we can stop once we've scrolled past it; when it
-    // is unknown we rely on the stall check below (and MAX_SCROLL_ITER) instead.
-    if (sizeKnown && scrollPos > totalRows) break;
-
-    await evaluate(cdp, buildScrollScript(containerId, scrollPos, rowHeight));
-    await sleep(SCROLL_SETTLE_MS);
-
-    const rows = await evaluate<Array<{ pos: number; label: string }>>(cdp, buildCollectRowsScript(containerId));
-    if (!Array.isArray(rows)) continue;
-
-    let newRows = 0;
-    for (const row of rows) {
-      if (row.pos && row.label && !seenOptions.has(row.pos)) {
-        seenOptions.set(row.pos, row.label);
-        newRows++;
-      }
-    }
-    if (sizeKnown && seenOptions.size >= totalRows) break;
-    // Stall detection: no new rows after a few windows means we've reached the
-    // end. This is the only stop condition when the total size is unknown.
-    if (newRows === 0 && iter > 3) break;
-  }
-
-  // Step 3: rank
-  const candidates: Array<{ text: string; score: number; pos?: number }> = [];
-  for (const [pos, label] of seenOptions) {
-    const score = scoreOptionMatch(target, label);
-    if (score > 0) candidates.push({ text: label, score, pos });
-  }
-  candidates.sort((a, b) => b.score - a.score);
-
-  if (!candidates.length) {
-    return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: `"${target}" not found in ${seenOptions.size} rows` };
-  }
-
-  const [best, second] = candidates;
-  const confident = best.score >= AUTO_SELECT_THRESHOLD ||
-    (best.score >= AUTO_SELECT_MIN_SCORE && (!second || best.score - second.score >= AUTO_SELECT_MARGIN));
-
-  if (!confident) {
-    return {
-      ok: false,
-      errorCode: "AMBIGUOUS_MATCH",
-      message: `Best match "${best.text}" (${best.score.toFixed(2)}) below threshold for "${target}"`,
-      candidates: candidates.slice(0, 3),
-    };
-  }
-
-  // Step 4: scroll to best and click
-  await evaluate(cdp, buildScrollScript(containerId, (best.pos ?? 1) - 1, rowHeight));
-  await sleep(200);
-  const clicked = await evaluate<{ clicked: boolean }>(cdp, buildClickRowScript(containerId, best.text));
-
-  if (!clicked?.clicked) {
-    return { ok: false, errorCode: "VALUE_NOT_COMMITTED", message: `Found "${best.text}" but click failed` };
-  }
-
-  await sleep(300);
-  const committed = await evaluate<{ committed: boolean }>(cdp, buildVerifyScript(best.text, containerId));
-  return {
-    ok: committed?.committed !== false,
-    selectedText: best.text,
-    errorCode: committed?.committed === false ? "VALUE_NOT_COMMITTED" : undefined,
-    message: committed?.committed === false ? `"${best.text}" not committed to field` : undefined,
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Page-side scripts (inline, identical logic to virtual-list.ts)
-// ---------------------------------------------------------------------------
-
-function buildFindContainerScript(selector: string | null): string {
-  const sl = selector ? JSON.stringify(selector) : "null";
-  return `(() => {
-    const SELECTORS = [${sl}, '[data-automation-id="activeListContainer"]',
-      '.ReactVirtualized__List', '[role="listbox"][aria-setsize]', '[role="listbox"]'].filter(Boolean);
-    let container = null;
-    for (const s of SELECTORS) { try { const el = document.querySelector(s); if (el) { container = el; break; } } catch {} }
-    if (!container) return { found: false };
-    const cid = '__vl_' + Math.random().toString(36).slice(2);
-    window.__vlContainers = window.__vlContainers || {};
-    window.__vlContainers[cid] = container;
-    const mounted = container.querySelectorAll('[role="option"],[data-automation-id="menuItem"]').length;
-    // aria-setsize > 0 is the authoritative total. -1 / 0 / absent means UNKNOWN:
-    // do NOT treat the mounted-window count as the total, or the scan exits after
-    // the first window. Signal sizeKnown=false so the caller scrolls until stall.
-    const firstOption = container.querySelector('[role="option"], [data-automation-id="menuItem"]');
-    const sz = firstOption ? parseInt(firstOption.getAttribute('aria-setsize') || '0', 10) : 0;
-    const sizeKnown = sz > 0;
-    const totalRows = sizeKnown ? sz : mounted;
-    let rowHeight = 32;
-    if (firstOption) { const r = firstOption.getBoundingClientRect(); if (r.height > 4) rowHeight = Math.round(r.height); }
-    return { found: true, containerId: cid, rowHeight, totalRows, visibleCount: mounted, sizeKnown };
-  })()`;
-}
-
-function buildScrollScript(cid: string, pos: number, rowHeight: number): string {
-  return `(() => {
-    const c = (window.__vlContainers || {})['${cid}']; if (!c) return;
-    const top = Math.max(0, ${pos} * ${rowHeight});
-    const sc = c.querySelector('[class*="scroll"],[class*="List"]') || c;
-    sc.scrollTop = top; c.scrollTop = top;
-    return { scrolled: true };
-  })()`;
-}
-
-function buildCollectRowsScript(cid: string): string {
-  return `(() => {
-    const c = (window.__vlContainers || {})['${cid}']; if (!c) return [];
-    const rows = [];
-    for (const opt of c.querySelectorAll('[role="option"],[data-automation-id="menuItem"]')) {
-      const pos = parseInt(opt.getAttribute('aria-posinset') || '0', 10);
-      const sub = opt.querySelector('[data-automation-id="promptOption"]');
-      const label = (sub || opt).textContent.replace(/\\s+/g,' ').trim();
-      if (label) rows.push({ pos, label });
-    }
-    return rows;
-  })()`;
-}
-
-function buildClickRowScript(cid: string, targetLabel: string): string {
-  const tl = JSON.stringify(targetLabel.toLowerCase());
-  return `(() => {
-    const c = (window.__vlContainers || {})['${cid}']; if (!c) return { clicked: false };
-    for (const opt of c.querySelectorAll('[role="option"],[data-automation-id="menuItem"]')) {
-      const sub = opt.querySelector('[data-automation-id="promptOption"]');
-      const l = (sub || opt).textContent.replace(/\\s+/g,' ').trim().toLowerCase();
-      if (l === ${tl} || l.includes(${tl}) || ${tl}.includes(l)) {
-        opt.click();
-        const radio = opt.querySelector('input[type="radio"]'); if (radio) radio.click();
-        return { clicked: true };
-      }
-    }
-    return { clicked: false };
-  })()`;
-}
-
-function buildVerifyScript(expectedLabel: string, cid: string): string {
-  const el = JSON.stringify(expectedLabel.toLowerCase());
-  return `(() => {
-    const expected = ${el};
-    const c = (window.__vlContainers || {})['${cid}'];
-    const root = c ? (c.closest('[data-automation-id*="formField"],[data-automation-id*="Field"]') || c.parentElement) : document;
-    if (!root) return { committed: false };
-    for (const chip of root.querySelectorAll('[data-automation-id*="selected"],[class*="chip"],[aria-selected="true"]')) {
-      const t = chip.textContent.replace(/\\s+/g,' ').trim().toLowerCase();
-      if (t.includes(expected) || expected.includes(t)) return { committed: true };
-    }
-    for (const inp of root.querySelectorAll('input')) {
-      if ((inp.value || '').toLowerCase().includes(expected)) return { committed: true };
-    }
-    return { committed: false };
-  })()`;
-}
-
-// ---------------------------------------------------------------------------
-// CDP evaluate helper
-// ---------------------------------------------------------------------------
-
-async function evaluate<T>(cdp: CdpLike, expression: string): Promise<T | null> {
   try {
-    const res = await cdp.send<any>("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    const meta = await callOn<{ rowHeight: number; totalRows: number; visibleCount: number; sizeKnown: boolean }>(
+      cdp, objectId, FIND_META_FN,
+    );
+    const rowHeight = meta?.rowHeight ?? 32;
+    const totalRows = meta?.totalRows ?? 0;
+    const visibleCount = meta?.visibleCount ?? 8;
+    const sizeKnown = meta?.sizeKnown ?? true;
+    if (totalRows === 0) {
+      return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: "List is empty or not open" };
+    }
+
+    // Step 2: scan all rows
+    const seenOptions = new Map<number, string>();
+    const windowSize = Math.max(visibleCount, 8);
+
+    for (let iter = 0; iter < MAX_SCROLL_ITER; iter++) {
+      const scrollPos = iter * Math.floor(windowSize * 0.7);
+      // When the total is known we can stop once we've scrolled past it; when it
+      // is unknown we rely on the stall check below (and MAX_SCROLL_ITER) instead.
+      if (sizeKnown && scrollPos > totalRows) break;
+
+      await callOn(cdp, objectId, SCROLL_FN, [scrollPos * rowHeight]);
+      await sleep(SCROLL_SETTLE_MS);
+
+      const rows = await callOn<Array<{ pos: number; label: string }>>(cdp, objectId, COLLECT_FN);
+      if (!Array.isArray(rows)) continue;
+
+      let newRows = 0;
+      for (const row of rows) {
+        if (row.pos && row.label && !seenOptions.has(row.pos)) {
+          seenOptions.set(row.pos, row.label);
+          newRows++;
+        }
+      }
+      if (sizeKnown && seenOptions.size >= totalRows) break;
+      // Stall detection: no new rows after a few windows means we've reached the
+      // end. This is the only stop condition when the total size is unknown.
+      if (newRows === 0 && iter > 3) break;
+    }
+
+    // Step 3: rank
+    const candidates: Array<{ text: string; score: number; pos?: number }> = [];
+    for (const [pos, label] of seenOptions) {
+      const score = scoreOptionMatch(target, label);
+      if (score > 0) candidates.push({ text: label, score, pos });
+    }
+    candidates.sort((a, b) => b.score - a.score);
+
+    if (!candidates.length) {
+      return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: `"${target}" not found in ${seenOptions.size} rows` };
+    }
+
+    const [best, second] = candidates;
+    const confident = best.score >= AUTO_SELECT_THRESHOLD ||
+      (best.score >= AUTO_SELECT_MIN_SCORE && (!second || best.score - second.score >= AUTO_SELECT_MARGIN));
+
+    if (!confident) {
+      return {
+        ok: false,
+        errorCode: "AMBIGUOUS_MATCH",
+        message: `Best match "${best.text}" (${best.score.toFixed(2)}) below threshold for "${target}"`,
+        candidates: candidates.slice(0, 3),
+      };
+    }
+
+    // Step 4: scroll to best and click
+    await callOn(cdp, objectId, SCROLL_FN, [((best.pos ?? 1) - 1) * rowHeight]);
+    await sleep(200);
+    const clicked = await callOn<{ clicked: boolean }>(cdp, objectId, CLICK_FN, [best.text.toLowerCase()]);
+
+    if (!clicked?.clicked) {
+      return { ok: false, errorCode: "VALUE_NOT_COMMITTED", message: `Found "${best.text}" but click failed` };
+    }
+
+    await sleep(300);
+    const committed = await callOn<{ committed: boolean }>(cdp, objectId, VERIFY_FN, [best.text.toLowerCase()]);
+    return {
+      ok: committed?.committed !== false,
+      selectedText: best.text,
+      errorCode: committed?.committed === false ? "VALUE_NOT_COMMITTED" : undefined,
+      message: committed?.committed === false ? `"${best.text}" not committed to field` : undefined,
+    };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Container resolution + page-side ops (run via callFunctionOn so `this` is the
+// container element — works across shadow roots, no document.querySelector)
+// ---------------------------------------------------------------------------
+
+const CONTAINER_SELECTORS = [
+  '[data-automation-id="activeListContainer"]',
+  ".ReactVirtualized__List",
+  '[role="listbox"][aria-setsize]',
+  '[role="listbox"]',
+];
+
+/**
+ * Resolve the open list container to an objectId. Tries light-DOM selectors
+ * first; if none match (e.g. the container is inside a shadow root), falls back
+ * to the AX snapshot — which spans shadow boundaries — to find the listbox.
+ */
+async function resolveContainer(cdp: CdpLike, listSelector: string | null): Promise<string | null> {
+  const selectors = [listSelector, ...CONTAINER_SELECTORS].filter(Boolean) as string[];
+  for (const s of selectors) {
+    const objectId = await evalForObjectId(cdp, `document.querySelector(${JSON.stringify(s)})`);
+    if (objectId) return objectId;
+  }
+  // Shadow-safe fallback: the AX tree sees the listbox even inside shadow DOM.
+  const snap = await captureSnapshot(cdp).catch(() => null);
+  const lb = snap?.elements.find((e) => e.role === "listbox");
+  if (lb) {
+    try {
+      const r = await cdp.send<any>("DOM.resolveNode", { backendNodeId: lb.id });
+      if (r?.object?.objectId) return r.object.objectId;
+    } catch { /* fall through */ }
+  }
+  return null;
+}
+
+const OPTION_SEL = '[role="option"],[data-automation-id="menuItem"]';
+
+const FIND_META_FN = `function() {
+  const c = this;
+  const mounted = c.querySelectorAll('${OPTION_SEL}').length;
+  const firstOption = c.querySelector('${OPTION_SEL}');
+  const sz = firstOption ? parseInt(firstOption.getAttribute('aria-setsize') || '0', 10) : 0;
+  const sizeKnown = sz > 0;
+  const totalRows = sizeKnown ? sz : mounted;
+  let rowHeight = 32;
+  if (firstOption) { const r = firstOption.getBoundingClientRect(); if (r.height > 4) rowHeight = Math.round(r.height); }
+  return { rowHeight, totalRows, visibleCount: mounted, sizeKnown };
+}`;
+
+const SCROLL_FN = `function(top) {
+  const c = this;
+  const sc = c.querySelector('[class*="scroll"],[class*="List"]') || c;
+  sc.scrollTop = top; c.scrollTop = top;
+  return { scrolled: true };
+}`;
+
+const COLLECT_FN = `function() {
+  const c = this;
+  const rows = [];
+  for (const opt of c.querySelectorAll('${OPTION_SEL}')) {
+    const pos = parseInt(opt.getAttribute('aria-posinset') || '0', 10);
+    const sub = opt.querySelector('[data-automation-id="promptOption"]');
+    const label = (sub || opt).textContent.replace(/\\s+/g,' ').trim();
+    if (label) rows.push({ pos, label });
+  }
+  return rows;
+}`;
+
+const CLICK_FN = `function(tl) {
+  const c = this;
+  for (const opt of c.querySelectorAll('${OPTION_SEL}')) {
+    const sub = opt.querySelector('[data-automation-id="promptOption"]');
+    const l = (sub || opt).textContent.replace(/\\s+/g,' ').trim().toLowerCase();
+    if (l === tl || l.includes(tl) || tl.includes(l)) {
+      opt.click();
+      const radio = opt.querySelector('input[type="radio"]'); if (radio) radio.click();
+      return { clicked: true };
+    }
+  }
+  return { clicked: false };
+}`;
+
+const VERIFY_FN = `function(expected) {
+  const c = this;
+  const root = (c.closest && c.closest('[data-automation-id*="formField"],[data-automation-id*="Field"]')) || c.parentElement || c;
+  for (const chip of root.querySelectorAll('[data-automation-id*="selected"],[class*="chip"],[aria-selected="true"]')) {
+    const t = chip.textContent.replace(/\\s+/g,' ').trim().toLowerCase();
+    if (t.includes(expected) || expected.includes(t)) return { committed: true };
+  }
+  for (const inp of root.querySelectorAll('input')) {
+    if ((inp.value || '').toLowerCase().includes(expected)) return { committed: true };
+  }
+  return { committed: false };
+}`;
+
+// ---------------------------------------------------------------------------
+// CDP helpers
+// ---------------------------------------------------------------------------
+
+/** Runtime.evaluate returning the matched node's objectId (or null). */
+async function evalForObjectId(cdp: CdpLike, expression: string): Promise<string | null> {
+  try {
+    const res = await cdp.send<any>("Runtime.evaluate", { expression, returnByValue: false });
     if (res?.exceptionDetails) return null;
-    return res?.result?.value ?? null;
+    return res?.result?.objectId ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Run a function with `this` = the resolved container element. */
+async function callOn<T>(cdp: CdpLike, objectId: string, fn: string, args: unknown[] = []): Promise<T | null> {
+  try {
+    const res = await cdp.send<any>("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: fn,
+      arguments: args.map((value) => ({ value })),
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (res?.exceptionDetails) return null;
+    return (res?.result?.value ?? null) as T | null;
   } catch {
     return null;
   }
