@@ -48,15 +48,7 @@ import {
   compactImages,
   type PrevState,
 } from "./prompts.js";
-import { AGENT_TOOLS, WORKDAY_TOOLS } from "./tools.js";
-import {
-  workdayStartApplication,
-  workdayFillText,
-  workdaySearchPrompt,
-  workdaySelectPhoneCode,
-  workdaySaveAndContinue,
-  workdaySelectRadio,
-} from "../domain/workday.js";
+import { AGENT_TOOLS } from "./tools.js";
 import type { EmailVerifier } from "../domain/gmail/types.js";
 import type {
   AgentOptions,
@@ -178,9 +170,8 @@ export async function runAgentLoop(
     // Bound image-token growth: keep only the 2 most recent screenshots.
     if (visionActive) messages = compactImages(messages, 2);
 
-    // Use Workday-specific tools when on a Workday page
-    const isWorkday = snap.url.includes("myworkday") || snap.url.includes("myworkdayjobs");
-    const activeTools = isWorkday ? [...AGENT_TOOLS, ...WORKDAY_TOOLS] : AGENT_TOOLS;
+    // Single generic tool set everywhere — no domain-specific branching.
+    const activeTools = AGENT_TOOLS;
 
     let llmResponse: Awaited<ReturnType<LLMCallFn>>;
     try {
@@ -395,59 +386,6 @@ async function dispatch(
         toolResultText: value ? `Value for ${intent}: "${value}"` : `No profile value for intent "${intent}"`,
         ok: true,
       };
-    }
-
-    case "workday_start_application": {
-      const wUrl = String(input.url ?? snap.url);
-      const r = await workdayStartApplication(cdp, wUrl);
-      return { toolResultText: r.ok ? "Started application" : r.message ?? "Start application failed", ok: r.ok };
-    }
-
-    case "workday_fill": {
-      if (id === undefined) return { toolResultText: "workday_fill: missing id", ok: false };
-      const value = String(input.value ?? "");
-      const r = await workdayFillText(cdp, id, value);
-      return { toolResultText: r.ok ? `Filled "${value}"` : r.message ?? "Fill failed", ok: r.ok };
-    }
-
-    case "workday_search_prompt": {
-      if (id === undefined) return { toolResultText: "workday_search_prompt: missing id", ok: false };
-      const searchText = String(input.search_text ?? "");
-      const targetValue = String(input.target_value ?? "");
-      const r = await workdaySearchPrompt(cdp, id, searchText, targetValue);
-      if (!r.ok && r.errorCode === "AMBIGUOUS_MATCH") {
-        return {
-          toolResultText: r.message ?? "Ambiguous match",
-          ok: false,
-          blocker: { errorCode: "AMBIGUOUS_MATCH", message: r.message ?? "Ambiguous match" },
-        };
-      }
-      return { toolResultText: r.ok ? `Selected "${targetValue}"` : r.message ?? "Search prompt failed", ok: r.ok };
-    }
-
-    case "workday_select_phone_code": {
-      const value = String(input.value ?? "");
-      const r = await workdaySelectPhoneCode(cdp, value);
-      return { toolResultText: r.ok ? `Phone code set to "${value}"` : r.message ?? "Phone code failed", ok: r.ok };
-    }
-
-    case "workday_save_continue": {
-      const saveId = typeof input.id === "number" ? input.id : undefined;
-      const beforeUrl = snap.url;
-      const r = await workdaySaveAndContinue(cdp, saveId);
-      if (r.ok) {
-        await sleep(400);
-        const navResult = await verifyNavigation(cdp, beforeUrl, 3000);
-        return { toolResultText: navResult.evidence, ok: true };
-      }
-      return { toolResultText: r.message ?? "Save and Continue failed", ok: false };
-    }
-
-    case "workday_select_radio": {
-      const fieldLabel = String(input.field_label ?? "");
-      const answer = String(input.answer ?? "yes");
-      const r = await workdaySelectRadio(cdp, fieldLabel, answer);
-      return { toolResultText: r.ok ? `Radio "${fieldLabel}" set to ${answer}` : r.message ?? "Radio failed", ok: r.ok };
     }
 
     case "verify_email": {
