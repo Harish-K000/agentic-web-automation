@@ -14,6 +14,7 @@
 
 import type { CdpLike } from "../browser/cdp.js";
 import { captureSnapshot } from "../perception/snapshot.js";
+import { selectFromVirtualList } from "./widgets.js";
 
 /** Roles an opened ARIA dropdown renders its choices as. */
 const OPTION_ROLES = new Set(["option", "menuitem", "treeitem", "radio"]);
@@ -191,8 +192,22 @@ export async function selectOption(
     );
     if (match) {
       const click = await clickElement(cdp, match.id, { role: match.role, label: match.label, tag: match.tag });
-      if (click.ok) return { ok: true, output: `Selected ARIA option "${value}"` };
+      if (click.ok) {
+        // #7: best-effort confirm the value committed (some React comboboxes
+        // close the dropdown on a racing state update without committing).
+        const committed = await verifyOptionCommitted(cdp, backendNodeId, value);
+        return {
+          ok: true,
+          output: committed ? `Selected ARIA option "${value}"` : `Clicked option "${value}" (commit unverified)`,
+        };
+      }
     }
+
+    // Virtualized list: the target may live outside the mounted window, so the AX
+    // re-capture above can't see it. Scroll-by-index scan handles ReactVirtualized
+    // / Workday-style lists on ANY site (previously only reachable via workday.ts).
+    const vl = await selectFromVirtualList(cdp, null, value);
+    if (vl.ok) return { ok: true, output: `Selected "${value}" (virtual list)` };
 
     // Last-resort fallback: light-DOM page-context scan (no shadow piercing).
     const clicked = await cdp.send<any>("Runtime.evaluate", {
@@ -299,11 +314,30 @@ export async function scrollElement(
   backendNodeId?: number,
   direction: "down" | "up" = "down",
 ): Promise<ActResult> {
+  const delta = direction === "down" ? 600 : -600;
   if (backendNodeId) {
     await scrollIntoView(cdp, backendNodeId);
-    return { ok: true, output: `Scrolled element ${backendNodeId} into view` };
+    // Honor the direction too: scroll the element's nearest scrollable ancestor
+    // (falling back to the window) so "scroll down near X" actually moves content.
+    const objectId = await resolveNode(cdp, backendNodeId);
+    if (objectId) {
+      await cdp.send("Runtime.callFunctionOn", {
+        objectId,
+        functionDeclaration: `function(d) {
+          const scrollable = (n) => {
+            try { const s = getComputedStyle(n); return /(auto|scroll)/.test(s.overflowY) && n.scrollHeight > n.clientHeight; }
+            catch (e) { return false; }
+          };
+          let p = this;
+          while (p && !scrollable(p)) p = p.parentElement;
+          if (p) p.scrollTop += d; else window.scrollBy(0, d);
+        }`,
+        arguments: [{ value: delta }],
+      }).catch(() => {});
+      await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+    }
+    return { ok: true, output: `Scrolled to element ${backendNodeId} (${direction})` };
   }
-  const delta = direction === "down" ? 600 : -600;
   await cdp.send("Runtime.evaluate", {
     expression: `window.scrollBy(0, ${delta})`,
     returnByValue: true,
@@ -314,6 +348,22 @@ export async function scrollElement(
 // ---------------------------------------------------------------------------
 // Internals
 // ---------------------------------------------------------------------------
+
+/**
+ * Best-effort check that a selected option committed: re-snapshot and see if the
+ * value now shows on the combobox itself or anywhere on the page. Never returns
+ * a false failure — when it can't tell, callers still treat the click as ok.
+ */
+async function verifyOptionCommitted(cdp: CdpLike, backendNodeId: number, value: string): Promise<boolean> {
+  const snap = await captureSnapshot(cdp).catch(() => null);
+  if (!snap) return false;
+  const want = value.toLowerCase();
+  const orig = snap.elements.find((e) => e.id === backendNodeId);
+  if (orig && ((orig.value ?? "").toLowerCase().includes(want) || (orig.label ?? "").toLowerCase().includes(want))) {
+    return true;
+  }
+  return snap.elements.some((e) => (e.value ?? "").toLowerCase().includes(want));
+}
 
 async function resolveNode(
   cdp: CdpLike,
@@ -398,17 +448,16 @@ async function dispatchMouseClick(cdp: CdpLike, x: number, y: number): Promise<v
 }
 
 async function focusAndInsert(cdp: CdpLike, objectId: string, value: string): Promise<void> {
-  // Focus
+  // Focus and clear deterministically. The old Ctrl+A (modifiers:2) only selects
+  // all on Windows/Linux — on macOS Ctrl+A moves to line start, so insertText
+  // would APPEND, doubling the value. Clearing value="" first is platform-safe.
   await cdp.send("Runtime.callFunctionOn", {
     objectId,
-    functionDeclaration: "function() { this.focus(); }",
+    functionDeclaration: `function() {
+      this.focus();
+      try { if ('value' in this) { this.value = ''; this.dispatchEvent(new Event('input', { bubbles: true })); } } catch (e) {}
+    }`,
   }).catch(() => {});
-
-  // Select all + insert
-  await cdp.send("Input.dispatchKeyEvent", {
-    type: "keyDown", modifiers: 2, key: "a", code: "KeyA", windowsVirtualKeyCode: 65,
-  }).catch(() => {});
-  await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", modifiers: 2, key: "a" }).catch(() => {});
   await cdp.send("Input.insertText", { text: value });
 }
 
