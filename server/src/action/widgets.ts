@@ -114,13 +114,14 @@ export async function selectFromVirtualList(
     rowHeight?: number;
     totalRows?: number;
     visibleCount?: number;
+    sizeKnown?: boolean;
   }>(cdp, buildFindContainerScript(listSelector));
 
   if (!findRes?.found) {
     return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: `No virtualized list container found` };
   }
 
-  const { containerId, rowHeight = 32, totalRows = 0, visibleCount = 8 } = findRes;
+  const { containerId, rowHeight = 32, totalRows = 0, visibleCount = 8, sizeKnown = true } = findRes;
   if (!containerId || totalRows === 0) {
     return { ok: false, errorCode: "VIRTUAL_OPTION_NOT_FOUND", message: "List is empty or not open" };
   }
@@ -131,7 +132,9 @@ export async function selectFromVirtualList(
 
   for (let iter = 0; iter < MAX_SCROLL_ITER; iter++) {
     const scrollPos = iter * Math.floor(windowSize * 0.7);
-    if (scrollPos > totalRows) break;
+    // When the total is known we can stop once we've scrolled past it; when it
+    // is unknown we rely on the stall check below (and MAX_SCROLL_ITER) instead.
+    if (sizeKnown && scrollPos > totalRows) break;
 
     await evaluate(cdp, buildScrollScript(containerId, scrollPos, rowHeight));
     await sleep(SCROLL_SETTLE_MS);
@@ -146,7 +149,9 @@ export async function selectFromVirtualList(
         newRows++;
       }
     }
-    if (seenOptions.size >= totalRows) break;
+    if (sizeKnown && seenOptions.size >= totalRows) break;
+    // Stall detection: no new rows after a few windows means we've reached the
+    // end. This is the only stop condition when the total size is unknown.
     if (newRows === 0 && iter > 3) break;
   }
 
@@ -209,17 +214,17 @@ function buildFindContainerScript(selector: string | null): string {
     const cid = '__vl_' + Math.random().toString(36).slice(2);
     window.__vlContainers = window.__vlContainers || {};
     window.__vlContainers[cid] = container;
-    let totalRows = 0;
+    const mounted = container.querySelectorAll('[role="option"],[data-automation-id="menuItem"]').length;
+    // aria-setsize > 0 is the authoritative total. -1 / 0 / absent means UNKNOWN:
+    // do NOT treat the mounted-window count as the total, or the scan exits after
+    // the first window. Signal sizeKnown=false so the caller scrolls until stall.
     const firstOption = container.querySelector('[role="option"], [data-automation-id="menuItem"]');
-    if (firstOption) {
-      const sz = parseInt(firstOption.getAttribute('aria-setsize') || '0', 10);
-      totalRows = sz > 0 ? sz : container.querySelectorAll('[role="option"],[data-automation-id="menuItem"]').length;
-    }
-    if (!totalRows) totalRows = container.querySelectorAll('[role="option"],[data-automation-id="menuItem"]').length;
+    const sz = firstOption ? parseInt(firstOption.getAttribute('aria-setsize') || '0', 10) : 0;
+    const sizeKnown = sz > 0;
+    const totalRows = sizeKnown ? sz : mounted;
     let rowHeight = 32;
     if (firstOption) { const r = firstOption.getBoundingClientRect(); if (r.height > 4) rowHeight = Math.round(r.height); }
-    const visibleCount = container.querySelectorAll('[role="option"],[data-automation-id="menuItem"]').length;
-    return { found: true, containerId: cid, rowHeight, totalRows, visibleCount };
+    return { found: true, containerId: cid, rowHeight, totalRows, visibleCount: mounted, sizeKnown };
   })()`;
 }
 
