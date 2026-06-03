@@ -163,11 +163,24 @@ export async function runAgentLoop(
     const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
     const perceptionContent = buildPerceptionContent(turnText, screenshot);
 
-    // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn
+    // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn.
+    // Bedrock's Converse API requires strictly alternating user/assistant turns — never
+    // two consecutive user messages. After appendToolResult the last message is always
+    // a user (tool_result) turn, so we FOLD the next snapshot into that same user
+    // message rather than appending a new one. This keeps the turn structure legal.
     if (isFirstTurn) {
       messages = [{ role: "user", content: perceptionContent }];
     } else {
-      messages = [...messages, { role: "user", content: perceptionContent }];
+      const last = messages[messages.length - 1];
+      if (last?.role === "user" && Array.isArray(last.content)) {
+        // Merge snapshot into the existing user turn (avoids consecutive user turns).
+        messages = [
+          ...messages.slice(0, -1),
+          { role: "user" as const, content: [...(last.content as any[]), ...perceptionContent] },
+        ];
+      } else {
+        messages = [...messages, { role: "user", content: perceptionContent }];
+      }
     }
     // Bound image-token growth: keep only the 2 most recent screenshots.
     if (visionActive) messages = compactImages(messages, 2);
@@ -211,12 +224,16 @@ export async function runAgentLoop(
     emit(onStep, { step, type: "action", tool: toolCall.name });
 
     // ── Safety pre-check ────────────────────────────────────────────────────
+    // NOTE: all early returns here MUST append a tool_result first so the
+    // message history never has a dangling tool_use with no tool_result
+    // (Bedrock's Converse API rejects such conversations).
     if (toolCall.name === "fill") {
       const id = Number(toolCall.input.id);
       const el = snap.elements.find((e) => e.id === id);
       if (el) {
         const sensitive = checkSensitiveField(el.label);
         if (sensitive) {
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${sensitive.message}`);
           if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
           emit(onStep, { step, type: "blocker", detail: sensitive.errorCode });
           return blocked(sensitive, step, llmCalls, cacheHits);
@@ -232,6 +249,7 @@ export async function runAgentLoop(
         if (kind === "final_submit" && !allowFinalSubmit) {
           if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
           const b = finalSubmitBlocker(requiredFieldSummary(snap));
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${b.message}`);
           emit(onStep, { step, type: "blocker", detail: b.errorCode });
           return blocked(b, step, llmCalls, cacheHits);
         }

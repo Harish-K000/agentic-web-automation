@@ -23,6 +23,8 @@ import { CdpBrowser } from "./browser/cdp.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { createGmailVerifier } from "./domain/gmail/email-verifier.js";
 import type { StepEvent } from "./agent/types.js";
+import type { CallLLMParams, LLMResponse } from "./llm/client.js";
+import { callLLM as rawCallLLM } from "./llm/client.js";
 
 // ---------------------------------------------------------------------------
 // CLI argument parsing
@@ -37,6 +39,75 @@ function flag(name: string): boolean {
   return process.argv.includes(name);
 }
 
+// ---------------------------------------------------------------------------
+// Run logger — writes JSONL entries to run-logs/run-<ts>.jsonl
+// ---------------------------------------------------------------------------
+
+const LOG_DIR = arg("--log-dir") ?? "./run-logs";
+const RUN_TS = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+const LOG_FILE = path.join(LOG_DIR, `run-${RUN_TS}.jsonl`);
+
+function ensureLogDir(): void {
+  if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
+}
+
+let _stepCounter = 0;
+
+function logEntry(entry: Record<string, unknown>): void {
+  try {
+    fs.appendFileSync(LOG_FILE, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+  } catch { /* non-fatal */ }
+}
+
+function makeLoggingCallLLM(callLLM: typeof rawCallLLM) {
+  return async (params: CallLLMParams): Promise<LLMResponse> => {
+    const step = _stepCounter;
+    const t0 = Date.now();
+    // Log the request — redact image data to keep log readable
+    const safeMessages = params.messages.map((m) => ({
+      role: m.role,
+      content: Array.isArray(m.content)
+        ? m.content.map((b: any) =>
+            b.type === "image"
+              ? { type: "image", media_type: b.source?.media_type, bytes: "<redacted>" }
+              : b
+          )
+        : m.content,
+    }));
+    logEntry({
+      event: "llm_request",
+      step,
+      model: params.model,
+      tool_count: params.tools?.length ?? 0,
+      tools: params.tools?.map((t) => t.name),
+      message_count: params.messages.length,
+      messages: safeMessages,
+    });
+    let response: LLMResponse;
+    try {
+      response = await callLLM(params);
+    } catch (err: any) {
+      logEntry({ event: "llm_error", step, error: err?.message ?? String(err), duration_ms: Date.now() - t0 });
+      throw err;
+    }
+    logEntry({
+      event: "llm_response",
+      step,
+      model: response.model ?? params.model,
+      stop_reason: response.stop_reason,
+      input_tokens: response.usage.input_tokens,
+      output_tokens: response.usage.output_tokens,
+      duration_ms: Date.now() - t0,
+      content: response.content,
+    });
+    return response;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CLI args
+// ---------------------------------------------------------------------------
+
 const task = arg("--task");
 const url = arg("--url");
 const profilePath = arg("--profile") ?? "./profile/profile.json";
@@ -44,7 +115,7 @@ const allowFinalSubmit = flag("--allow-final-submit");
 const noCache = flag("--no-cache");
 const maxSteps = arg("--max-steps") ? parseInt(arg("--max-steps")!, 10) : 60;
 const debugPort = arg("--debug-port") ? parseInt(arg("--debug-port")!, 10) : 9222;
-const model = arg("--model") ?? "claude-haiku-4-5-20251001";
+const model = arg("--model"); // undefined → loop uses models.properties
 const verbose = flag("--verbose") || flag("-v");
 
 if (!task) {
@@ -75,6 +146,10 @@ function loadProfile(filePath: string): Record<string, unknown> {
 // ---------------------------------------------------------------------------
 
 async function main(): Promise<void> {
+  ensureLogDir();
+  logEntry({ event: "run_start", task, url, model, maxSteps, allowFinalSubmit });
+  console.log(`[cli] Run log: ${path.resolve(LOG_FILE)}`);
+
   const profile = loadProfile(profilePath);
   const emailVerifier = createGmailVerifier();
 
@@ -103,6 +178,10 @@ async function main(): Promise<void> {
   console.log("");
 
   const onStep = (event: StepEvent): void => {
+    _stepCounter = event.step;
+    // Always log every step event to file
+    logEntry({ event: "step_event", ...event });
+    // Print to stdout when verbose
     const line = formatStep(event);
     if (line) process.stdout.write(line + "\n");
   };
@@ -120,7 +199,9 @@ async function main(): Promise<void> {
       cacheDir,
       model,
       emailVerifier,
-      onStep: verbose ? onStep : undefined,
+      callLLM: makeLoggingCallLLM(rawCallLLM),
+      // always emit step events so we log them; verbose also prints to stdout
+      onStep,
     });
   } finally {
     browser.close();
@@ -146,6 +227,9 @@ async function main(): Promise<void> {
     if (result.blocker.field) console.log(`  Field:   ${result.blocker.field}`);
   }
   console.log("─".repeat(60) + "\n");
+
+  logEntry({ event: "run_end", status: result.status, steps: result.steps, llmCalls: result.llmCalls, cacheHits: result.cacheHits, blocker: result.blocker ?? null });
+  console.log(`[cli] Full log: ${path.resolve(LOG_FILE)}\n`);
 
   process.exit(result.status === "complete" ? 0 : 1);
 }
