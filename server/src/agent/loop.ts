@@ -25,6 +25,8 @@ import {
   clickElement,
   selectOption,
   scrollElement,
+  pressKey,
+  uploadFile,
 } from "../action/act.js";
 import { LoopGuard } from "./loop-guard.js";
 import { verifyFill, verifyNavigation } from "./verify.js";
@@ -376,6 +378,28 @@ async function dispatch(
       const scrollId = typeof input.id === "number" ? input.id : undefined;
       const dir = (input.direction ?? "down") as "down" | "up";
       const result = await scrollElement(cdp, scrollId, dir);
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "press_key": {
+      if (id === undefined) return { toolResultText: "press_key: missing id", ok: false };
+      const key = String(input.key ?? "");
+      const result = await pressKey(cdp, id, key, hints);
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "upload_file": {
+      if (id === undefined) return { toolResultText: "upload_file: missing id", ok: false };
+      const docIntent = String(input.document ?? "resume");
+      const filePath = resolveValue(docIntent, profile);
+      if (!filePath) {
+        return {
+          toolResultText: `No ${docIntent} path configured in profile`,
+          ok: false,
+          blocker: { errorCode: "USER_INPUT_REQUIRED", message: `No ${docIntent} file configured in the profile.` },
+        };
+      }
+      const result = await uploadFile(cdp, id, String(filePath));
       return { toolResultText: result.output, ok: result.ok };
     }
 

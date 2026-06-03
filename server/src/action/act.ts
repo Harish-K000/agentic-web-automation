@@ -221,6 +221,76 @@ export async function selectOption(
 }
 
 // ---------------------------------------------------------------------------
+// Upload a file to an <input type="file">
+// ---------------------------------------------------------------------------
+
+/**
+ * Set the chosen file(s) on a file input. JS cannot assign input.files for
+ * security, so this uses CDP DOM.setFileInputFiles, which accepts the
+ * backendNodeId directly. Resume/cover-letter upload depends on this.
+ */
+export async function uploadFile(
+  cdp: CdpLike,
+  backendNodeId: number,
+  filePath: string,
+): Promise<ActResult> {
+  try {
+    await scrollIntoView(cdp, backendNodeId);
+    await cdp.send("DOM.setFileInputFiles", { backendNodeId, files: [filePath] });
+    return { ok: true, output: `Uploaded ${filePath}` };
+  } catch (e: any) {
+    return { ok: false, output: `Upload failed: ${e?.message ?? e}` };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Press a key (focus the element, then dispatch keydown + keyup)
+// ---------------------------------------------------------------------------
+
+/** Supported keys → CDP code + virtual key code (+ text for printable Enter). */
+const KEY_MAP: Record<string, { code: string; vk: number; text?: string }> = {
+  Enter: { code: "Enter", vk: 13, text: "\r" },
+  Tab: { code: "Tab", vk: 9 },
+  Escape: { code: "Escape", vk: 27 },
+  ArrowDown: { code: "ArrowDown", vk: 40 },
+  ArrowUp: { code: "ArrowUp", vk: 38 },
+};
+
+/**
+ * Focus the element by backendNodeId and dispatch a single key press. Used to
+ * trigger remote typeahead searches (fill -> pressKey("Enter")) and keyboard
+ * navigation, replacing the Workday-specific Enter handling.
+ */
+export async function pressKey(
+  cdp: CdpLike,
+  backendNodeId: number,
+  key: string,
+  hints?: SelfHealHints,
+): Promise<ActResult> {
+  const k = KEY_MAP[key];
+  if (!k) return { ok: false, output: `Unsupported key "${key}" (supported: ${Object.keys(KEY_MAP).join(", ")})` };
+
+  const objectId = await resolveNode(cdp, backendNodeId, hints);
+  if (!objectId) return { ok: false, output: `Cannot resolve element ${backendNodeId}` };
+
+  try {
+    await cdp.send("Runtime.callFunctionOn", {
+      objectId,
+      functionDeclaration: "function() { if (typeof this.focus === 'function') this.focus(); }",
+    }).catch(() => {});
+
+    const base = { key, code: k.code, windowsVirtualKeyCode: k.vk, nativeVirtualKeyCode: k.vk };
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyDown", ...base, ...(k.text ? { text: k.text } : {}) });
+    await cdp.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
+    return { ok: true, output: `Pressed ${key}` };
+  } catch (e: any) {
+    return { ok: false, output: `Press key failed: ${e?.message ?? e}` };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Scroll element or whole page
 // ---------------------------------------------------------------------------
 

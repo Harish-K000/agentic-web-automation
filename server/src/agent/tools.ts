@@ -79,6 +79,36 @@ export const AGENT_TOOLS: Tool[] = [
     },
   },
   {
+    name: "press_key",
+    description:
+      "Focus an element and press a single key. Use press_key(id, 'Enter') after " +
+      "fill() to trigger a remote typeahead/search, then read_state to see results. " +
+      "Supported keys: Enter, Tab, Escape, ArrowDown, ArrowUp.",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element id to focus before the key press" },
+        key: { type: "string", enum: ["Enter", "Tab", "Escape", "ArrowDown", "ArrowUp"], description: "Key to press" },
+      },
+      required: ["id", "key"],
+    },
+  },
+  {
+    name: "upload_file",
+    description:
+      "Upload the applicant's resume or cover letter to a file input. The file " +
+      "path comes from the profile — you only choose WHICH document. Call this on " +
+      "any <input type=file> (shown with inputType 'file' in the page state).",
+    input_schema: {
+      type: "object",
+      properties: {
+        id: { type: "number", description: "Element id of the file input" },
+        document: { type: "string", enum: ["resume", "coverLetter"], description: "Which document to upload" },
+      },
+      required: ["id", "document"],
+    },
+  },
+  {
     name: "resolve_profile_value",
     description:
       "Look up the applicant's profile value for a field intent (e.g. 'firstName', 'email', 'city'). " +
