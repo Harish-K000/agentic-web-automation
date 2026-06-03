@@ -15,8 +15,16 @@ export const AGENT_TOOLS: Tool[] = [
     name: "read_state",
     description:
       "Return the current page state as an indexed list of form elements and buttons. " +
-      "Call this when you need a fresh view after navigation or DOM changes.",
-    input_schema: { type: "object", properties: {}, required: [] },
+      "Call this when you need a fresh view after navigation or DOM changes. After a " +
+      "remote search (press_key 'Enter'), pass wait_ms (e.g. 2000) so the snapshot " +
+      "waits for results to load before reading.",
+    input_schema: {
+      type: "object",
+      properties: {
+        wait_ms: { type: "number", description: "Wait until the DOM settles, up to this many ms, before snapshotting (default 0)" },
+      },
+      required: [],
+    },
   },
   {
     name: "fill",

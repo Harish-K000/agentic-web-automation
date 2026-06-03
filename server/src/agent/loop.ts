@@ -60,7 +60,7 @@ import type {
   LLMCallFn,
   StepEvent,
 } from "./types.js";
-import { waitForReadyState, type CdpLike } from "../browser/cdp.js";
+import { waitForReadyState, waitForDomSettle, type CdpLike } from "../browser/cdp.js";
 
 const DEFAULT_MAX_STEPS = 60;
 
@@ -320,7 +320,9 @@ async function dispatch(
 
   switch (name) {
     case "read_state": {
-      // Take a fresh snapshot and return as text
+      // Optionally wait for the DOM to settle first (async typeahead results).
+      const waitMs = typeof input.wait_ms === "number" ? input.wait_ms : 0;
+      if (waitMs > 0) await waitForDomSettle(cdp, waitMs);
       const fresh = await captureSnapshot(cdp).catch(() => null);
       return {
         toolResultText: fresh ? formatSnapshot(fresh) : "Snapshot failed.",

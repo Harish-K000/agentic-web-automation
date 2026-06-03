@@ -255,6 +255,30 @@ export async function waitForReadyState(cdp: CdpLike, timeoutMs = 15000): Promis
   }
 }
 
+/**
+ * Resolve once the DOM has been quiet (no mutations) for `quietMs`, or after
+ * `timeoutMs` regardless. Backs read_state({ wait_ms }) so a snapshot taken right
+ * after a remote typeahead search waits for the results to render. Best-effort:
+ * a MutationObserver runs in-page and resolves a promise we await.
+ */
+export async function waitForDomSettle(cdp: CdpLike, timeoutMs = 2000, quietMs = 350): Promise<void> {
+  const expr = `new Promise((resolve) => {
+    let timer = setTimeout(done, ${quietMs});
+    let obs;
+    try {
+      obs = new MutationObserver(() => { clearTimeout(timer); timer = setTimeout(done, ${quietMs}); });
+      obs.observe(document.documentElement, { subtree: true, childList: true, attributes: true, characterData: true });
+    } catch (e) {}
+    const hard = setTimeout(done, ${timeoutMs});
+    function done() { clearTimeout(timer); clearTimeout(hard); if (obs) obs.disconnect(); resolve(true); }
+  })`;
+  try {
+    await cdp.send("Runtime.evaluate", { expression: expr, awaitPromise: true, returnByValue: true });
+  } catch {
+    // best-effort — fall through with no wait
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
