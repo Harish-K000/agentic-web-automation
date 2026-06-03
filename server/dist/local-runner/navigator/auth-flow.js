@@ -12,7 +12,7 @@
  * PasswordStore so re-runs are idempotent.
  */
 import { resolveValue } from "../../browser-agent/value-resolver.js";
-import { consumeEmailVerification, needsEmailVerification } from "../../browser-agent/orchestrator.js";
+import { consumeEmailVerification, needsEmailVerification, isAuthGate } from "../../browser-agent/orchestrator.js";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 function resolvePassword(deps, url, email) {
     const fromProfile = deps.profile?.credentials?.password ?? deps.profile?.["password"] ?? deps.profile?.["account.password"];
@@ -41,10 +41,43 @@ export async function handleSignIn(layer, deps) {
         await deps.executeTool("computer", { action: "left_click", ref: emailBtn.ref });
         await sleep(600);
     }
-    await fillCredentials(deps, { email, password });
-    await sleep(300);
-    await clickAuthSubmit(deps, /^(sign in|log ?in|submit|continue)/i);
-    await sleep(1200);
+    // Phase 1: fill email and click Continue/Next (handles Workday-style email-first flows
+    // where the password field only appears after the email step is confirmed).
+    await fillField(deps, 'input[type="email"], input[autocomplete="username"], input[name*="email" i], input[id*="email" i]', email);
+    await sleep(200);
+    await clickAuthSubmit(deps, /^(sign in|log ?in|submit|continue|next|proceed)/i);
+    await sleep(1400);
+    // Check if a password field is now visible (two-phase flow) or if both were
+    // on the same page (single-phase). Either way, fill password and submit.
+    const hasPw = await hasPasswordField(deps);
+    if (hasPw) {
+        await fillField(deps, 'input[type="password"]', password);
+        await sleep(200);
+        await clickAuthSubmit(deps, /^(sign in|log ?in|submit|continue)/i);
+        await sleep(1800);
+    }
+    // Verify the login actually worked by re-snapshotting the page.
+    // If still on an auth gate, the credentials failed or the account doesn't exist.
+    const after = await deps.snapshot();
+    if (isAuthGate(after)) {
+        deps.onPayload?.({ type: "navigator_sign_in_failed", host: hostOf(layer.url) });
+        return {
+            ok: false,
+            blocker: {
+                errorCode: "AUTH_REQUIRED",
+                message: `Sign-in with ${email} failed on ${hostOf(layer.url)} — page still shows an auth gate. The account may not exist; the navigator will attempt to create one.`,
+            },
+        };
+    }
+    // Check for email verification (magic link / OTP) after a successful submit.
+    if (needsEmailVerification(after)) {
+        const r = await consumeEmailVerification(after, deps.executeTool, deps.emailVerifier, {
+            task: deps.task ?? "",
+            sessionStart: deps.sessionStart,
+        });
+        if (r.status === "blocked")
+            return { ok: false, blocker: r.blocker };
+    }
     deps.onPayload?.({ type: "navigator_sign_in", host: hostOf(layer.url) });
     return { ok: true };
 }
@@ -85,6 +118,35 @@ export async function handleSignUp(layer, deps) {
  * Fill auth fields via React-safe controlled-setter injection (sets the native
  * value setter, then dispatches input/change so React/Angular state updates).
  */
+/** Fill a single field by CSS selector using the React-safe value setter. */
+async function fillField(deps, selector, value) {
+    await deps.executeTool("javascript_tool", {
+        action: "javascript_exec",
+        text: `(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return false;
+      const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value')?.set;
+      if (setter) setter.call(el, ${JSON.stringify(value)}); else el.value = ${JSON.stringify(value)};
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true }));
+      el.focus();
+      return true;
+    })()`,
+    });
+}
+/** Return true if there is at least one visible password input on the page. */
+async function hasPasswordField(deps) {
+    const r = await deps.executeTool("javascript_tool", {
+        action: "javascript_exec",
+        text: `(() => {
+      const pw = document.querySelector('input[type="password"]');
+      if (!pw) return false;
+      const rect = pw.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    })()`,
+    });
+    return Boolean(r.output);
+}
 async function fillCredentials(deps, c) {
     await deps.executeTool("javascript_tool", {
         action: "javascript_exec",

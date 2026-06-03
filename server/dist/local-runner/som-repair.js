@@ -18,6 +18,16 @@
  */
 import { jsonrepair } from "jsonrepair";
 import { callLLM, getActiveCapabilities } from "../llm/client.js";
+/** Decide whether an element qualifies as a SoM mark. Pure. */
+export function isMarkable(m) {
+    return (m.interactive &&
+        m.visible &&
+        !m.disabled &&
+        m.width > 2 &&
+        m.height > 2 &&
+        m.inViewport &&
+        !m.covered);
+}
 // ---------------------------------------------------------------------------
 // Trigger policy
 // ---------------------------------------------------------------------------
@@ -29,6 +39,10 @@ export const SOM_TRIGGER_BLOCKERS = new Set([
     "OVERLAY_BLOCKING",
     "OVERLAY_BLOCKED",
     "USER_INPUT_REQUIRED",
+    // Deterministic finder/action misses (button/field/file-input not located) —
+    // SoM vision repair is a cheap first attempt to relocate the target before
+    // the navigator hands the page to the LLM fill-fallback.
+    "DETERMINISTIC_MISS",
 ]);
 export function isSomTriggerBlocker(code) {
     return !!code && SOM_TRIGGER_BLOCKERS.has(code);

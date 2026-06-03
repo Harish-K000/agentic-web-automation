@@ -61,6 +61,21 @@ const SAMPLE_PROFILE = {
 // ---------------------------------------------------------------------------
 
 /** Extract element id for a label from the snapshot text "[id] role "label" ..." */
+/**
+ * Extract the human-readable text from a message whose content may be a plain
+ * string or a [text, image, …] block array (vision turns). Images are ignored.
+ */
+function messageText(m: { content: any }): string {
+  if (typeof m.content === "string") return m.content;
+  if (Array.isArray(m.content)) {
+    return m.content
+      .map((b: any) => (b?.type === "text" ? b.text : ""))
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
 function extractId(snapshot: string, label: string): number | null {
   const lines = snapshot.split("\n");
   for (const line of lines) {
@@ -105,9 +120,7 @@ function buildMockLLM(): LLMCallFn {
 
   return async (params: CallLLMParams): Promise<LLMResponse> => {
     // Find the snapshot text in the messages
-    const allText = params.messages
-      .map((m) => (typeof m.content === "string" ? m.content : JSON.stringify(m.content)))
-      .join("\n");
+    const allText = params.messages.map(messageText).join("\n");
 
     // If we just got a resolve_profile_value result, use it to fill
     if (state.pendingResolve) {
@@ -233,7 +246,7 @@ describe("Agentic loop — Slice B gate", () => {
 
     // Mock LLM that tries to fill the SSN field
     const mockSensitiveLLM: LLMCallFn = async (params) => {
-      const allText = params.messages.map((m) => typeof m.content === "string" ? m.content : JSON.stringify(m.content)).join("\n");
+      const allText = params.messages.map(messageText).join("\n");
       const ssnId = extractId(allText, "Social Security Number");
       if (ssnId !== null) {
         return makeToolUse("fill", { id: ssnId, value: "123-45-6789" });

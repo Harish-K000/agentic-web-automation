@@ -1,630 +1,509 @@
 /**
- * Server-Side Managed Agent Loop
+ * agent/loop.ts — the ONE agentic loop.
  *
- * Drives the browser automation agent from the server:
- * 1. Receives a task
- * 2. Calls Claude (via callLLM / @anthropic-ai/sdk) with system prompt + tools
- * 3. For each tool_use: sends execution request to extension via WebSocket relay
- * 4. Gets tool results back from extension
- * 5. Feeds results back to Claude
- * 6. Repeats until end_turn or max steps
- * 7. Returns the final answer
+ * Snapshot → LLM decides (one tool call per step) → dispatch → verify → loop.
+ * The LLM never touches a CSS selector; it addresses elements by the numeric
+ * backendNodeId the snapshot emits. Domain tools (resolve_profile_value, etc.)
+ * are deterministic — no LLM call inside them.
  *
- * Pattern replay (Phase P):
- *   When read_page returns a [fingerprint:XXX] tag and a VERIFIED pattern
- *   exists for that fingerprint (successCount ≥ 2), the loop auto-executes
- *   the fill steps via run_script WITHOUT an LLM call. Falls back to LLM if
- *   any step fails. This cuts per-page API calls from ~10 to ~2.
+ * Safety gates run BEFORE dispatch:
+ *   - checkSensitiveField on fill targets
+ *   - classifyPrimaryAction on click targets (blocks final-submit unless permitted)
+ * Loop-guard runs AFTER dispatch on failures.
+ * Cache: per-page-fingerprint replay that skips LLM on known pages.
  *
- * Page completion tracking:
- *   completedFingerprints tracks which form pages have been fully filled this
- *   session. On restart, callers pass previouslyCompleted to inject skip-hints.
+ * Derived from browser-use's single-LLM-call step loop pattern and
+ * crawl4ai's explicit `done` signal. No code copied.
  */
-import { callLLM } from "../llm/client.js";
-import { AGENT_TOOLS } from "./tools.js";
-import { buildSystemPrompt } from "./system-prompt.js";
-import { createHighLevelContext, isHighLevelBrowserTool, handleHighLevelTool, } from "../browser-agent/integration.js";
-import { parseRefsFromDom, extractFingerprintFromDom, } from "../local-runner/page-pattern-store.js";
-// --- Token Reduction Helpers ---
-const CONTEXT_WINDOW_SIZE = 20;
-function pruneOldScreenshots(messages, keepLast = 2) {
-    const imageMessageIndices = [];
-    for (let i = 0; i < messages.length; i++) {
-        const msg = messages[i];
-        if (msg.role === "user" && Array.isArray(msg.content)) {
-            const hasImage = msg.content.some((b) => b.type === "tool_result" &&
-                Array.isArray(b.content) &&
-                b.content.some((c) => c.type === "image"));
-            if (hasImage)
-                imageMessageIndices.push(i);
-        }
-    }
-    const toStrip = new Set(imageMessageIndices.slice(0, -keepLast));
-    if (toStrip.size === 0)
-        return messages;
-    return messages.map((msg, i) => {
-        if (!toStrip.has(i))
-            return msg;
-        const content = msg.content.map((block) => {
-            if (block.type !== "tool_result" || !Array.isArray(block.content))
-                return block;
-            return { ...block, content: block.content.filter((c) => c.type !== "image") };
-        });
-        return { ...msg, content };
-    });
-}
-function windowMessages(messages, windowSize = CONTEXT_WINDOW_SIZE) {
-    if (messages.length <= windowSize + 1)
-        return messages;
-    let sliceStart = messages.length - windowSize;
-    // Always start the retained window on an ASSISTANT message so every tool_result
-    // in the window has its corresponding tool_use in the immediately preceding
-    // assistant message. Starting on a user message would create an orphaned
-    // tool_result that references a tool_use_id the API can no longer see.
-    while (sliceStart < messages.length - 1 && messages[sliceStart].role !== "assistant") {
-        sliceStart++;
-    }
-    return [messages[0], ...messages.slice(sliceStart)];
-}
-// --- Pattern Replay ---
-/**
- * Attempt to auto-fill a known form page using a verified pattern.
- * Returns { success, summary } — summary is injected into messages.
- * Falls back gracefully on any failure.
- */
-async function attemptPatternReplay(pattern, domText, profile, patternStore, executeTool, onStep, step) {
-    try {
-        const refMap = parseRefsFromDom(domText);
-        const actions = patternStore.buildReplayBatch(pattern, refMap, profile);
-        if (!actions || actions.length < 2) {
-            return { success: false, summary: "Pattern replay skipped: too few refs resolved.", matched: 0 };
-        }
-        onStep?.({
-            step,
-            status: "pattern_replay",
-            patternInfo: { fingerprint: pattern.fingerprint, steps: pattern.steps.length, matched: actions.length },
-        });
-        console.error(`[PatternReplay] ${pattern.formLabel || pattern.fingerprint}: replaying ${actions.length}/${pattern.steps.length} steps`);
-        // Execute as a single run_script batch — one extension round-trip.
-        const result = await executeTool("run_script", {
-            actions,
-            stopOnError: false,
-        });
-        const resultText = result.error
-            ? `Error: ${result.error}`
-            : typeof result.output === "string"
-                ? result.output
-                : JSON.stringify(result.output);
-        const failCount = (resultText.match(/FAIL|error|failed/gi) || []).length;
-        const success = !result.error && failCount < Math.ceil(actions.length / 3);
-        const summary = [
-            `[PatternReplay] Form: "${pattern.formLabel || pattern.fingerprint}" (${pattern.successCount} prior successes)`,
-            `Auto-executed ${actions.length} steps from verified pattern. ${success ? "All critical steps succeeded." : `${failCount} step(s) had errors — verify the page state.`}`,
-            `Results:\n${resultText.slice(0, 800)}`,
-            success
-                ? "Page fill complete via pattern replay. The runtime will refresh the active snapshot internally, then advance to the next page."
-                : "Partial pattern replay. The runtime will reopen the active overlay and retry any fields that did not commit.",
-        ].join("\n");
-        return { success, summary, matched: actions.length };
-    }
-    catch (err) {
-        return {
-            success: false,
-            summary: `Pattern replay failed: ${err.message}`,
-            matched: 0,
-        };
-    }
-}
-// --- Agent Loop ---
-export async function runAgentLoop(params) {
-    const { task, url, context, executeTool, onStep, onText, onUsage, onPayload, onIssue, maxSteps = 50, signal, patternStore, profile = {}, previouslyCompleted = [], onPageComplete, model, } = params;
-    const targetUrl = url || task.match(/https?:\/\/[^\s"')]+/)?.[0];
-    // Build system prompt. Pass profile and patternStore for injection.
-    const system = buildSystemPrompt(targetUrl, profile);
-    const tools = AGENT_TOOLS;
-    const messages = [];
-    const turns = [];
-    let totalUsage = { inputTokens: 0, outputTokens: 0, apiCalls: 0 };
-    let lastModel;
-    const emitPayload = (event) => {
+import { callLLM as defaultCallLLM, getActiveCapabilities } from "../llm/client.js";
+import { getModelConfig } from "../llm/config.js";
+import { captureSnapshot } from "../perception/snapshot.js";
+import { withMarks } from "../perception/set-of-marks.js";
+import { fillField, clickElement, selectOption, scrollElement, } from "../action/act.js";
+import { LoopGuard } from "./loop-guard.js";
+import { verifyFill, verifyNavigation } from "./verify.js";
+import { ActCache, makeCacheKey } from "./cache.js";
+import { resolveValue } from "../domain/value-resolver.js";
+import { classifyPrimaryAction, checkSensitiveField, finalSubmitBlocker, } from "../domain/safety-policy.js";
+import { buildSystemPrompt, formatSnapshot, buildPrevState, buildInitialMessages, appendAssistantTurn, appendToolResult, requiredFieldSummary, visionEnabled, buildPerceptionContent, compactImages, } from "./prompts.js";
+import { AGENT_TOOLS, WORKDAY_TOOLS } from "./tools.js";
+import { workdayStartApplication, workdayFillText, workdaySearchPrompt, workdaySelectPhoneCode, workdaySaveAndContinue, workdaySelectRadio, } from "../domain/workday.js";
+const DEFAULT_MAX_STEPS = 60;
+// ---------------------------------------------------------------------------
+// Public entry-point
+// ---------------------------------------------------------------------------
+export async function runAgentLoop(cdp, opts) {
+    const { task, url, profile = {}, maxSteps = DEFAULT_MAX_STEPS, allowFinalSubmit = false, noCacheRead = false, noCacheWrite = false, signal, onStep, cacheDir, emailVerifier, } = opts;
+    const sessionStart = new Date();
+    const callLLM = opts.callLLM ?? defaultCallLLM;
+    // Model resolution: explicit opts.model wins, else the active provider's
+    // configured model from models.properties.
+    const cfg = getModelConfig();
+    const defaultModel = cfg.provider === "ollama" ? cfg.ollama.model : cfg.bedrock.model;
+    // Vision: attach a set-of-marks screenshot each step when enabled and supported.
+    const visionActive = visionEnabled(opts.useVision, getActiveCapabilities().vision);
+    const cache = opts.cache ?? (cacheDir ? new ActCache(cacheDir) : ActCache.inMemory());
+    const guard = new LoopGuard();
+    let step = 0;
+    let llmCalls = 0;
+    let cacheHits = 0;
+    // Navigate to starting URL
+    if (url) {
         try {
-            onPayload?.(event);
+            await cdp.send("Page.navigate", { url });
+            await waitForLoad(cdp);
+            // Extra settle for SPAs (Workday React hydrates after readyState=complete)
+            await waitForSpaSettle(cdp);
         }
-        catch { /* logging must not affect automation */ }
-    };
-    const emitIssue = (event) => {
-        try {
-            onIssue?.(event);
+        catch (e) {
+            return blocked({ errorCode: "AUTH_REQUIRED", message: `Navigate failed: ${e?.message}` }, 0, llmCalls, cacheHits);
         }
-        catch { /* logging must not affect automation */ }
-    };
-    const emitUsage = (step) => {
-        try {
-            onUsage?.({ step, ...totalUsage, model: lastModel });
-        }
-        catch { /* logging must not affect automation */ }
-    };
-    // Phase 5: Loop detection
-    const urlHistory = [];
-    const actionLog = [];
-    let budgetWarningInjected = false;
-    // Phase 7.5 — hard guards. Track per-(tool,input) failure counts and the last
-    // full-DOM read state so we can refuse to execute the same failing action a
-    // third time and refuse to dispatch a malformed `computer` call to the extension.
-    const failedActionCounts = new Map();
-    let consecutiveFullReadDomKey = null;
-    let consecutiveFullReadCount = 0;
-    // Page completion tracking
-    const completedPages = new Map();
-    for (const p of previouslyCompleted) {
-        completedPages.set(p.fingerprint, p);
     }
-    // Pattern replay state — track which fingerprints we've already attempted
-    // replay on so we don't double-execute on consecutive identical reads.
-    const replayAttempted = new Set();
-    // Track last read_page output for pattern detection
-    let lastDomText = "";
-    let lastDomFingerprint = null;
-    let currentUrl = targetUrl || "";
-    // Browser-agent runtime context. When the model calls a high-level
-    // browser_* tool, it is routed to the orchestrator-owned runtime which uses
-    // the SAME low-level executeTool bridge internally.
-    const highLevelCtx = createHighLevelContext(executeTool, flattenProfile(profile), `agent-${Date.now().toString(36)}`);
-    // Build initial user message
-    let userMessage = task;
-    if (url)
-        userMessage = `Navigate to ${url} first, then: ${task}`;
-    if (context)
-        userMessage += `\n\n<context>\n${context}\n</context>`;
-    // Inject restart-recovery hint for previously completed pages
-    if (previouslyCompleted.length > 0) {
-        const skipList = previouslyCompleted
-            .map((p) => `  - "${p.pageLabel || p.fingerprint}" (${p.url})`)
-            .join("\n");
-        userMessage += `\n\n<restart_recovery>
-These form pages were FULLY COMPLETED in a previous session. DO NOT re-fill them:
-${skipList}
-Navigate past them using "Save and Continue" or similar to reach the next incomplete page.
-If the browser is already past them, continue from the current page.
-</restart_recovery>`;
-    }
-    messages.push({ role: "user", content: userMessage });
-    for (let step = 1; step <= maxSteps; step++) {
+    // Message history — grows across steps (the LLM sees the conversation)
+    let messages = buildInitialMessages(task, "");
+    let successfulActions = [];
+    // Previous-step element state, for change markers in the snapshot text.
+    let prevState;
+    while (step < maxSteps) {
         if (signal?.aborted) {
-            return { status: "error", answer: "Task was cancelled.", steps: step - 1, usage: totalUsage, model: lastModel, turns, completedPages: [...completedPages.values()] };
+            return { status: "cancelled", answer: "Task cancelled.", steps: step, llmCalls, cacheHits };
         }
-        onStep?.({ step, status: "thinking" });
-        // Phase 5: Budget awareness at 75%
-        if (!budgetWarningInjected && step / maxSteps >= 0.75) {
-            budgetWarningInjected = true;
-            messages.push({
-                role: "user",
-                content: `<system_note>You have used ${step} of ${maxSteps} steps (${Math.round((step / maxSteps) * 100)}% of budget). Focus on the highest-priority remaining items only.</system_note>`,
-            });
+        step++;
+        // ── Perception ──────────────────────────────────────────────────────────
+        const snap = await captureSnapshot(cdp).catch(() => null);
+        if (!snap) {
+            return blocked({ errorCode: "USER_INPUT_REQUIRED", message: "Failed to take a snapshot — page may be loading." }, step, llmCalls, cacheHits);
         }
-        const messagesForCall = windowMessages(pruneOldScreenshots(messages, 2));
-        let response;
-        try {
-            emitPayload({
-                type: "llm_request",
-                step,
-                model: model ?? "default",
-                system,
-                tools,
-                messages: messagesForCall,
-            });
-            response = await callLLM({ messages: messagesForCall, system, tools, signal, onText, ...(model ? { model } : {}) });
+        const snapshotText = formatSnapshot(snap, prevState);
+        prevState = buildPrevState(snap);
+        emit(onStep, { step, type: "perception", detail: `${snap.elements.length} elements, url=${snap.url}` });
+        // ── Cache check ─────────────────────────────────────────────────────────
+        const cacheKey = makeCacheKey(snap.url, fingerprint(snap.elements.map((e) => `${e.label}:${e.role}`).join("|")));
+        if (!noCacheRead) {
+            const cached = cache.get(cacheKey);
+            if (cached && cached.actions.length > 0) {
+                cacheHits++;
+                emit(onStep, { step, type: "cache_hit", detail: `${cached.actions.length} actions` });
+                const replayOk = await replayCache(cdp, cached.actions, snap.elements);
+                if (replayOk) {
+                    successfulActions.push(...cached.actions);
+                    step += cached.actions.length;
+                    // After replay: re-snapshot and check if all required filled — if so,
+                    // let the loop continue naturally to the advance / done decision.
+                    continue;
+                }
+                // Replay failed — fall through to LLM for fresh decisions
+            }
         }
-        catch (err) {
-            console.error(`[AgentLoop] LLM call failed at step ${step}:`, err.message);
-            emitIssue({ type: "llm_error", step, message: err.message, stack: err.stack });
-            return { status: "error", answer: `LLM call failed: ${err.message}`, steps: step, usage: totalUsage, model: lastModel, turns, completedPages: [...completedPages.values()] };
-        }
-        totalUsage.apiCalls++;
-        totalUsage.inputTokens += response.usage?.input_tokens || 0;
-        totalUsage.outputTokens += response.usage?.output_tokens || 0;
-        if (response.model)
-            lastModel = response.model;
-        emitPayload({
-            type: "llm_response",
-            step,
-            model: response.model,
-            usage: response.usage,
-            stopReason: response.stop_reason,
-            content: response.content,
-        });
-        emitUsage(step);
-        const assistantMsg = { role: "assistant", content: response.content };
-        if (response._rawGeminiParts)
-            assistantMsg._rawGeminiParts = response._rawGeminiParts;
-        messages.push(assistantMsg);
-        const textBlocks = response.content.filter((b) => b.type === "text");
-        const toolUseBlocks = response.content.filter((b) => b.type === "tool_use");
-        const currentTurn = {
-            step,
-            tools: [],
-            ai_response: textBlocks.map((b) => b.text).join("\n").trim() || null,
-        };
-        if (toolUseBlocks.length === 0) {
-            const answer = textBlocks.map((b) => b.text).join("\n").trim();
-            turns.push(currentTurn);
-            console.error(`[AgentLoop] Complete at step ${step} (${totalUsage.apiCalls} API calls, ${totalUsage.inputTokens} input tokens)`);
-            onStep?.({ step, status: "complete", text: answer });
-            return { status: "complete", answer: answer || "Task completed.", steps: step, usage: totalUsage, model: lastModel, turns, completedPages: [...completedPages.values()] };
-        }
-        const allowedToolNames = new Set(tools.map((t) => t.name));
-        const toolResults = [];
-        for (const toolUse of toolUseBlocks) {
-            if (!allowedToolNames.has(toolUse.name)) {
-                console.error(`[AgentLoop] LLM requested unknown tool: ${toolUse.name}`);
-                emitIssue({ type: "unknown_tool", step, toolName: toolUse.name, availableTools: [...allowedToolNames] });
-                toolResults.push({
-                    type: "tool_result",
-                    tool_use_id: toolUse.id,
-                    content: [{ type: "text", text: `Error: Unknown tool "${toolUse.name}". Available: ${[...allowedToolNames].join(", ")}` }],
-                });
-                continue;
-            }
-            const inputSummary = toolUse.name === "navigate" ? toolUse.input.url
-                : toolUse.name === "computer" ? `${toolUse.input.action}${toolUse.input.ref ? ` ref=${toolUse.input.ref}` : ""}`
-                    : toolUse.name === "javascript_tool" ? toolUse.input.text?.slice(0, 80)
-                        : JSON.stringify(toolUse.input).slice(0, 80);
-            console.error(`[AgentLoop] Step ${step}: ${toolUse.name}(${inputSummary})`);
-            onStep?.({ step, status: "tool_use", toolName: toolUse.name, toolInput: toolUse.input });
-            emitPayload({
-                type: "tool_call",
-                step,
-                toolUseId: toolUse.id,
-                toolName: toolUse.name,
-                input: toolUse.input,
-                path: isHighLevelBrowserTool(toolUse.name) ? "high_level_browser" : "low_level",
-            });
-            // Phase 7.5 — pre-flight guards. These short-circuit BEFORE the extension
-            // round-trip so a malformed call or a confirmed-stuck loop doesn't cost
-            // a tool execution + a follow-up LLM call to "process" the error.
-            let result = null;
-            const actionKey = `${toolUse.name}:${stableKey(toolUse.input)}`;
-            // Guard 1: malformed `computer` call. The Anthropic tool schema lets the
-            // LLM pass minimal/missing fields when it gets confused; the extension
-            // then throws a vague error and the LLM tries the same broken call again.
-            // Reject those at the loop boundary with an actionable message.
-            if (toolUse.name === "computer") {
-                const malformed = checkComputerMalformed(toolUse.input);
-                if (malformed) {
-                    result = { success: false, error: malformed };
-                    emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "malformed_computer", message: malformed, input: toolUse.input });
-                }
-            }
-            // Guard 2: hard-block a third identical failure. The previous "you are
-            // stuck" warning was advisory; the LLM ignored it. Now the third attempt
-            // returns an error tool_result without invoking the extension, plus an
-            // explicit instruction to vary the approach.
-            if (!result) {
-                const failCount = failedActionCounts.get(actionKey) || 0;
-                if (failCount >= 2) {
-                    result = {
-                        success: false,
-                        error: `BLOCKED: this exact tool call has already failed ${failCount} times this run. Repeating it will fail again. The runtime will refresh the active snapshot internally — choose a different approach or surface a structured blocker.`,
-                    };
-                    emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "repeated_failure", failCount, input: toolUse.input });
-                }
-            }
-            // Guard 3: throttle full-mode read_page on the SAME unchanged DOM. The
-            // extension already caps two collapses (MAX_COLLAPSE=2). If the LLM keeps
-            // requesting mode="full" on a hash we've already collapsed twice, reject
-            // here and redirect to mode="errors" / verify_action.
-            if (!result && toolUse.name === "read_page" && (toolUse.input.mode === "full" || toolUse.input.mode === undefined)) {
-                // Only enforce when explicitly mode="full"; default summary is cheap enough.
-                if (toolUse.input.mode === "full"
-                    && consecutiveFullReadDomKey !== null
-                    && consecutiveFullReadCount >= 2) {
-                    result = {
-                        success: false,
-                        error: `BLOCKED: read_page mode="full" called ${consecutiveFullReadCount + 1} times on the unchanged DOM. Switch to mode="errors" or mode="summary", or call verify_action — full re-read of the same state yields nothing new.`,
-                    };
-                    emitIssue({ type: "guard_block", step, toolName: toolUse.name, guard: "full_read_throttle", count: consecutiveFullReadCount + 1, input: toolUse.input });
-                }
-            }
-            const toolStartMs = Date.now();
-            if (result === null && isHighLevelBrowserTool(toolUse.name)) {
-                // Route high-level browser tools to the orchestrator-owned runtime.
-                result = await handleHighLevelTool(highLevelCtx, toolUse.name, toolUse.input);
-            }
-            if (result === null) {
-                try {
-                    result = await executeTool(toolUse.name, toolUse.input);
-                }
-                catch (err) {
-                    const isTransient = err.message?.includes("timed out") ||
-                        err.message?.includes("not connected") ||
-                        err.message?.includes("Relay");
-                    if (isTransient && !signal?.aborted) {
-                        console.error(`[AgentLoop] Transient error on ${toolUse.name}, retrying once: ${err.message}`);
-                        emitIssue({ type: "tool_transient_error", step, toolName: toolUse.name, message: err.message, retrying: true });
-                        try {
-                            result = await executeTool(toolUse.name, toolUse.input);
-                        }
-                        catch (retryErr) {
-                            result = { success: false, error: `${retryErr.message} (after retry)` };
-                            emitIssue({ type: "tool_error", step, toolName: toolUse.name, message: retryErr.message, retrying: false });
-                        }
-                    }
-                    else {
-                        result = { success: false, error: err.message };
-                        emitIssue({ type: "tool_error", step, toolName: toolUse.name, message: err.message, stack: err.stack });
-                    }
-                }
-            }
-            // Infrastructure failure: MCP/relay disconnected — stop immediately.
-            // Do not feed this back to the LLM; it cannot recover from it autonomously.
-            {
-                const errStr = String(result.error ?? "");
-                const outStr = typeof result.output === "string" ? result.output : "";
-                if (errStr.includes("MCP server is not connected") ||
-                    errStr.includes("MCP server not connected") ||
-                    outStr.includes("MCP server not connected")) {
-                    turns.push(currentTurn);
-                    console.error("[AgentLoop] MCP_SERVER_NOT_CONNECTED: stopping immediately");
-                    emitIssue({ type: "infrastructure_block", step, code: "MCP_SERVER_NOT_CONNECTED", toolName: toolUse.name, error: errStr || outStr });
-                    return {
-                        status: "error",
-                        answer: "MCP server is not connected. Start the local server with `npx hanzi-browse`, then retry.",
-                        steps: step,
-                        usage: totalUsage,
-                        model: lastModel,
-                        turns,
-                        completedPages: [...completedPages.values()],
-                    };
-                }
-            }
-            // Phase 7.5 — update failure counter so future identical calls are blocked.
-            if (result.error) {
-                failedActionCounts.set(actionKey, (failedActionCounts.get(actionKey) || 0) + 1);
-            }
-            else {
-                failedActionCounts.delete(actionKey);
-            }
-            // Phase 7.5 — track consecutive full-mode read_page on the same DOM.
-            if (toolUse.name === "read_page" && toolUse.input.mode === "full" && !result.error) {
-                const txt = typeof result.output === "string" ? result.output : "";
-                const key = djb2(txt.slice(0, 4000));
-                if (key === consecutiveFullReadDomKey) {
-                    consecutiveFullReadCount += 1;
-                }
-                else {
-                    consecutiveFullReadDomKey = key;
-                    consecutiveFullReadCount = 1;
-                }
-            }
-            else if (toolUse.name !== "read_page") {
-                // Any other tool resets the consecutive counter — the page may have moved.
-                consecutiveFullReadDomKey = null;
-                consecutiveFullReadCount = 0;
-            }
-            const toolDurationMs = Date.now() - toolStartMs;
-            const resultText = result.error
-                ? `Error: ${result.error}`
-                : typeof result.output === "string"
-                    ? result.output
-                    : JSON.stringify(result.output);
-            const resultSummary = resultText.length > 120 ? resultText.slice(0, 120) + "..." : resultText;
-            console.error(`[AgentLoop] Step ${step}: ${toolUse.name} → ${resultSummary}`);
-            emitPayload({
-                type: "tool_result",
-                step,
-                toolUseId: toolUse.id,
-                toolName: toolUse.name,
-                durationMs: toolDurationMs,
-                success: result.success,
-                error: result.error,
-                output: result.output,
-                screenshot: result.screenshot,
-            });
-            if (result.error) {
-                emitIssue({ type: "tool_result_error", step, toolName: toolUse.name, error: result.error, input: toolUse.input });
-            }
-            currentTurn.tools.push({
-                name: toolUse.name,
-                input: toolUse.input,
-                result: resultText.length > 5000 ? resultText.slice(0, 5000) + "... [truncated]" : resultText,
-                durationMs: toolDurationMs,
-            });
-            onStep?.({ step, status: "tool_result", toolName: toolUse.name });
-            if (signal?.aborted) {
-                turns.push(currentTurn);
-                return { status: "error", answer: "Task was cancelled.", steps: step, usage: totalUsage, model: lastModel, turns, completedPages: [...completedPages.values()] };
-            }
-            // Track navigation URL changes
-            if (toolUse.name === "navigate" && toolUse.input.url && !["forward", "back"].includes(toolUse.input.url)) {
-                currentUrl = toolUse.input.url;
-            }
-            urlHistory.push(currentUrl);
-            actionLog.push(`${toolUse.name}:${JSON.stringify(toolUse.input).slice(0, 40)}`);
-            // ── Phase P: Pattern Replay ───────────────────────────────────────────
-            // After a read_page result, check for a [fingerprint:XXX] tag.
-            // If a verified pattern exists, auto-execute without an extra LLM call.
-            let finalText = resultText;
-            if (toolUse.name === "read_page" && !result.error) {
-                const domText = resultText;
-                lastDomText = domText;
-                const fingerprint = extractFingerprintFromDom(domText);
-                if (fingerprint && fingerprint !== lastDomFingerprint) {
-                    lastDomFingerprint = fingerprint;
-                    // Check if this page is already complete in this session
-                    if (completedPages.has(fingerprint)) {
-                        const pg = completedPages.get(fingerprint);
-                        finalText +=
-                            `\n\n[PAGE_ALREADY_COMPLETE] This form page ("${pg.pageLabel || pg.fingerprint}") was already filled in a previous session or earlier in this session. Skip its fields and click Save & Continue / Next to advance.`;
-                    }
-                    else if (patternStore && !replayAttempted.has(fingerprint)) {
-                        // Attempt pattern replay for unfinished but known pages
-                        const domain = extractDomain(currentUrl);
-                        if (domain) {
-                            const pattern = await patternStore.getPattern(domain, fingerprint);
-                            if (pattern && pattern.successCount >= 2) {
-                                replayAttempted.add(fingerprint);
-                                currentTurn.patternReplay = true;
-                                const flatProfile = flattenProfile(profile);
-                                const replayResult = await attemptPatternReplay(pattern, domText, flatProfile, patternStore, executeTool, onStep, step);
-                                finalText += `\n\n${replayResult.summary}`;
-                                if (replayResult.success) {
-                                    // Mark page complete and notify caller for persistence
-                                    const pageInfo = {
-                                        fingerprint,
-                                        url: currentUrl,
-                                        pageLabel: pattern.formLabel || fingerprint,
-                                    };
-                                    completedPages.set(fingerprint, pageInfo);
-                                    onPageComplete?.(pageInfo);
-                                    console.error(`[PatternReplay] Page "${pattern.formLabel}" completed via pattern (${replayResult.matched} steps)`);
-                                }
-                            }
-                            else if (pattern) {
-                                // Low-confidence pattern — inject as hint only
-                                finalText += `\n\n[PATTERN_HINT] This form matches a known pattern with ${pattern.successCount} success(es) but confidence is below auto-replay threshold. Consider following the learned steps: ${pattern.steps.slice(0, 5).map(s => s.label).filter(Boolean).join(", ")}...`;
-                            }
-                        }
-                    }
-                }
-            }
-            // ── Phase 5: Loop detection ───────────────────────────────────────────
-            if (urlHistory.length >= 3) {
-                const last3Urls = urlHistory.slice(-3);
-                if (last3Urls.every((u) => u === last3Urls[0])) {
-                    finalText += "\n[SYSTEM: Same URL for 3 consecutive steps — try scrolling, taking a screenshot, or a completely different approach]";
-                }
-            }
-            if (actionLog.length >= 3) {
-                const last3 = actionLog.slice(-3);
-                if (last3[0] === last3[1] && last3[1] === last3[2]) {
-                    finalText += "\n[SYSTEM: Same action repeated 3 times — you are stuck in a loop. Take a completely different approach.]";
-                }
-            }
-            const resultContent = [
-                { type: "text", text: finalText },
-            ];
-            if (result.screenshot) {
-                resultContent.push({
-                    type: "image",
-                    source: { type: "base64", media_type: result.screenshot.mediaType, data: result.screenshot.data },
-                });
-            }
-            toolResults.push({
-                type: "tool_result",
-                tool_use_id: toolUse.id,
-                content: resultContent,
-            });
-        }
-        messages.push({ role: "user", content: toolResults });
-        turns.push(currentTurn);
-    }
-    // Exceeded max steps
-    const lastText = messages
-        .filter((m) => m.role === "assistant")
-        .flatMap((m) => Array.isArray(m.content)
-        ? m.content.filter((b) => b.type === "text").map((b) => b.text)
-        : [m.content])
-        .pop();
-    return {
-        status: "max_steps",
-        answer: lastText || "Task did not complete within the step limit.",
-        steps: maxSteps,
-        usage: totalUsage,
-        model: lastModel,
-        turns,
-        completedPages: [...completedPages.values()],
-    };
-}
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-function extractDomain(url) {
-    try {
-        return new URL(url).hostname.toLowerCase();
-    }
-    catch {
-        return null;
-    }
-}
-/** Phase 7.5 — cheap stable stringification of tool input so repeats key the same. */
-function stableKey(input) {
-    if (input == null || typeof input !== "object")
-        return JSON.stringify(input);
-    const sortedKeys = Object.keys(input).sort();
-    const trimmed = {};
-    for (const k of sortedKeys) {
-        const v = input[k];
-        // Drop volatile fields and oversized strings so the key is bounded.
-        if (k === "tabId" || k === "imageId")
-            continue;
-        if (typeof v === "string" && v.length > 200) {
-            trimmed[k] = v.slice(0, 200);
+        // ── LLM decision ────────────────────────────────────────────────────────
+        // Set-of-marks screenshot (best-effort; null when disabled or capture fails).
+        const screenshot = visionActive ? await withMarks(cdp, snap.elements) : null;
+        const isFirstTurn = messages.length <= 1;
+        const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
+        const perceptionContent = buildPerceptionContent(turnText, screenshot);
+        // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn
+        if (isFirstTurn) {
+            messages = [{ role: "user", content: perceptionContent }];
         }
         else {
-            trimmed[k] = v;
+            messages = [...messages, { role: "user", content: perceptionContent }];
+        }
+        // Bound image-token growth: keep only the 2 most recent screenshots.
+        if (visionActive)
+            messages = compactImages(messages, 2);
+        // Use Workday-specific tools when on a Workday page
+        const isWorkday = snap.url.includes("myworkday") || snap.url.includes("myworkdayjobs");
+        const activeTools = isWorkday ? [...AGENT_TOOLS, ...WORKDAY_TOOLS] : AGENT_TOOLS;
+        let llmResponse;
+        try {
+            llmCalls++;
+            llmResponse = await callLLMWithRetry(callLLM, {
+                messages,
+                system: buildSystemPrompt(),
+                tools: activeTools,
+                model: opts.model ?? defaultModel,
+                signal,
+            });
+        }
+        catch (e) {
+            return blocked({ errorCode: "USER_INPUT_REQUIRED", message: `LLM call failed: ${e?.message}` }, step, llmCalls, cacheHits);
+        }
+        // Append assistant turn to history
+        messages = appendAssistantTurn(messages, llmResponse.content);
+        // ── Extract tool call ───────────────────────────────────────────────────
+        const toolCall = llmResponse.content.find((b) => b.type === "tool_use");
+        if (!toolCall) {
+            // No tool call — model thinks it's done or gave a text answer
+            if (!noCacheWrite && successfulActions.length > 0) {
+                saveCache(cache, cacheKey, snap.url, successfulActions);
+            }
+            return { status: "complete", answer: textOf(llmResponse.content) || "Done.", steps: step, llmCalls, cacheHits };
+        }
+        emit(onStep, { step, type: "action", tool: toolCall.name });
+        // ── Safety pre-check ────────────────────────────────────────────────────
+        if (toolCall.name === "fill") {
+            const id = Number(toolCall.input.id);
+            const el = snap.elements.find((e) => e.id === id);
+            if (el) {
+                const sensitive = checkSensitiveField(el.label);
+                if (sensitive) {
+                    if (!noCacheWrite && successfulActions.length > 0)
+                        saveCache(cache, cacheKey, snap.url, successfulActions);
+                    emit(onStep, { step, type: "blocker", detail: sensitive.errorCode });
+                    return blocked(sensitive, step, llmCalls, cacheHits);
+                }
+            }
+        }
+        if (toolCall.name === "click") {
+            const id = Number(toolCall.input.id);
+            const el = snap.elements.find((e) => e.id === id);
+            if (el) {
+                const kind = classifyPrimaryAction(el.label);
+                if (kind === "final_submit" && !allowFinalSubmit) {
+                    if (!noCacheWrite && successfulActions.length > 0)
+                        saveCache(cache, cacheKey, snap.url, successfulActions);
+                    const b = finalSubmitBlocker(requiredFieldSummary(snap));
+                    emit(onStep, { step, type: "blocker", detail: b.errorCode });
+                    return blocked(b, step, llmCalls, cacheHits);
+                }
+            }
+        }
+        // ── Dispatch ────────────────────────────────────────────────────────────
+        const { toolResultText, ok, blocker } = await dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVerifier, sessionStart);
+        // Append tool result to history
+        messages = appendToolResult(messages, toolCall.id, toolResultText);
+        if (blocker) {
+            if (!noCacheWrite && successfulActions.length > 0)
+                saveCache(cache, cacheKey, snap.url, successfulActions);
+            emit(onStep, { step, type: "blocker", detail: blocker.errorCode });
+            return blocked(blocker, step, llmCalls, cacheHits);
+        }
+        if (toolCall.name === "stop") {
+            if (!noCacheWrite && successfulActions.length > 0)
+                saveCache(cache, cacheKey, snap.url, successfulActions);
+            const b = {
+                errorCode: toolCall.input.error_code ?? "USER_INPUT_REQUIRED",
+                message: toolCall.input.reason ?? "Agent stopped.",
+                field: toolCall.input.field,
+            };
+            emit(onStep, { step, type: "blocker", detail: b.errorCode });
+            return blocked(b, step, llmCalls, cacheHits);
+        }
+        if (toolCall.name === "done") {
+            if (!noCacheWrite && successfulActions.length > 0)
+                saveCache(cache, cacheKey, snap.url, successfulActions);
+            emit(onStep, { step, type: "complete" });
+            return { status: "complete", answer: toolCall.input.reason ?? "Page complete.", steps: step, llmCalls, cacheHits };
+        }
+        // Record to loop-guard and cache
+        const guardKey = `${toolCall.name}:${toolCall.input.id ?? ""}:${(toolCall.input.value ?? "").slice(0, 60)}`;
+        if (ok) {
+            guard.record(cacheKey, { tool: toolCall.name, label: guardKey }, true);
+            successfulActions.push({ tool: toolCall.name, params: toolCall.input });
+        }
+        else {
+            guard.record(cacheKey, { tool: toolCall.name, label: guardKey }, false);
+            const guardBlock = guard.check(cacheKey, { tool: toolCall.name, label: guardKey });
+            if (guardBlock) {
+                if (!noCacheWrite && successfulActions.length > 0)
+                    saveCache(cache, cacheKey, snap.url, successfulActions);
+                emit(onStep, { step, type: "blocker", detail: guardBlock.errorCode });
+                return blocked(guardBlock, step, llmCalls, cacheHits);
+            }
         }
     }
-    return JSON.stringify(trimmed);
-}
-/**
- * Phase 7.5 — validate a `computer` tool input before dispatching to the extension.
- * Returns an actionable error message if the call is malformed, otherwise null.
- * Catches the most common LLM mistakes (action missing, scroll without coordinate,
- * left_click without ref or coordinate, etc.).
- */
-function checkComputerMalformed(input) {
-    if (input == null || typeof input !== "object") {
-        return 'computer call has no input object. Provide { action, ... }.';
-    }
-    const action = input.action;
-    if (typeof action !== "string" || action.length === 0) {
-        return 'computer call missing "action". Pass action: "left_click" | "type" | "scroll" | "screenshot" | "key" | "wait" | "scroll_to" | "hover" | "left_click_drag" | "double_click" | "triple_click" | "zoom".';
-    }
-    const needsRefOrCoord = ["left_click", "right_click", "double_click", "triple_click", "hover"];
-    if (needsRefOrCoord.includes(action) && input.ref == null && !Array.isArray(input.coordinate)) {
-        return `computer action="${action}" needs either ref (from read_page) or coordinate=[x,y]. Prefer ref; coordinate is a last resort.`;
-    }
-    if (action === "scroll" && !Array.isArray(input.coordinate)) {
-        return 'computer action="scroll" needs coordinate=[x,y] (the point to scroll at). Default to [500, 400] if you have no specific target.';
-    }
-    if (action === "type" && typeof input.text !== "string") {
-        return 'computer action="type" needs text. Pass text: "...". For form fields, use the form_input tool instead.';
-    }
-    if (action === "key" && typeof input.text !== "string") {
-        return 'computer action="key" needs text (the key name or chord, e.g., "Enter" or "ctrl+a").';
-    }
-    if (action === "wait" && !(typeof input.duration === "number" && input.duration > 0)) {
-        return 'computer action="wait" needs duration (seconds, 1-30).';
-    }
-    if (action === "scroll_to" && input.ref == null) {
-        return 'computer action="scroll_to" needs ref (from read_page).';
-    }
-    if (action === "left_click_drag") {
-        if (!Array.isArray(input.start_coordinate) || !Array.isArray(input.coordinate)) {
-            return 'computer action="left_click_drag" needs start_coordinate=[x,y] AND coordinate=[x,y].';
+    if (!noCacheWrite && successfulActions.length > 0) {
+        const snap2 = await captureSnapshot(cdp).catch(() => null);
+        if (snap2) {
+            const key2 = makeCacheKey(snap2.url, fingerprint(snap2.elements.map((e) => `${e.label}:${e.role}`).join("|")));
+            saveCache(cache, key2, snap2.url, successfulActions);
         }
     }
-    if (action === "zoom" && (!Array.isArray(input.region) || input.region.length !== 4)) {
-        return 'computer action="zoom" needs region=[x0,y0,x1,y1].';
-    }
-    return null;
+    return { status: "max_steps", answer: `Reached step limit (${maxSteps}).`, steps: maxSteps, llmCalls, cacheHits };
 }
-/** Cheap djb2 hash for fingerprinting tool result text. */
-function djb2(s) {
+async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVerifier, sessionStart) {
+    const { name, input } = toolCall;
+    const id = typeof input.id === "number" ? input.id : undefined;
+    const el = id !== undefined ? snap.elements.find((e) => e.id === id) : undefined;
+    const hints = el ? { role: el.role, label: el.label, tag: el.tag } : undefined;
+    switch (name) {
+        case "read_state": {
+            // Take a fresh snapshot and return as text
+            const fresh = await captureSnapshot(cdp).catch(() => null);
+            return {
+                toolResultText: fresh ? formatSnapshot(fresh) : "Snapshot failed.",
+                ok: !!fresh,
+            };
+        }
+        case "fill": {
+            if (id === undefined)
+                return { toolResultText: "fill: missing id", ok: false };
+            const value = String(input.value ?? "");
+            const result = await fillField(cdp, id, value, hints);
+            if (result.ok) {
+                // Quick verify
+                const vr = await verifyFill(cdp, id, value);
+                return { toolResultText: vr.evidence, ok: vr.ok };
+            }
+            return { toolResultText: result.output, ok: false };
+        }
+        case "click": {
+            if (id === undefined)
+                return { toolResultText: "click: missing id", ok: false };
+            const beforeUrl = snap.url;
+            const result = await clickElement(cdp, id, hints);
+            if (result.ok) {
+                // Check if URL changed (navigation)
+                await sleep(400);
+                const navResult = await verifyNavigation(cdp, beforeUrl, 1500);
+                return { toolResultText: navResult.evidence, ok: true };
+            }
+            return { toolResultText: result.output, ok: false };
+        }
+        case "select_option": {
+            if (id === undefined)
+                return { toolResultText: "select_option: missing id", ok: false };
+            const value = String(input.value ?? "");
+            const result = await selectOption(cdp, id, value, hints);
+            return { toolResultText: result.output, ok: result.ok };
+        }
+        case "navigate": {
+            const navUrl = String(input.url ?? "");
+            try {
+                await cdp.send("Page.navigate", { url: navUrl });
+                await waitForLoad(cdp);
+                return { toolResultText: `Navigated to ${navUrl}`, ok: true };
+            }
+            catch (e) {
+                return { toolResultText: `Navigate failed: ${e?.message}`, ok: false };
+            }
+        }
+        case "scroll": {
+            const scrollId = typeof input.id === "number" ? input.id : undefined;
+            const dir = (input.direction ?? "down");
+            const result = await scrollElement(cdp, scrollId, dir);
+            return { toolResultText: result.output, ok: result.ok };
+        }
+        case "resolve_profile_value": {
+            const intent = String(input.intent ?? "");
+            const value = resolveValue(intent, profile);
+            return {
+                toolResultText: value ? `Value for ${intent}: "${value}"` : `No profile value for intent "${intent}"`,
+                ok: true,
+            };
+        }
+        case "workday_start_application": {
+            const wUrl = String(input.url ?? snap.url);
+            const r = await workdayStartApplication(cdp, wUrl);
+            return { toolResultText: r.ok ? "Started application" : r.message ?? "Start application failed", ok: r.ok };
+        }
+        case "workday_fill": {
+            if (id === undefined)
+                return { toolResultText: "workday_fill: missing id", ok: false };
+            const value = String(input.value ?? "");
+            const r = await workdayFillText(cdp, id, value);
+            return { toolResultText: r.ok ? `Filled "${value}"` : r.message ?? "Fill failed", ok: r.ok };
+        }
+        case "workday_search_prompt": {
+            if (id === undefined)
+                return { toolResultText: "workday_search_prompt: missing id", ok: false };
+            const searchText = String(input.search_text ?? "");
+            const targetValue = String(input.target_value ?? "");
+            const r = await workdaySearchPrompt(cdp, id, searchText, targetValue);
+            if (!r.ok && r.errorCode === "AMBIGUOUS_MATCH") {
+                return {
+                    toolResultText: r.message ?? "Ambiguous match",
+                    ok: false,
+                    blocker: { errorCode: "AMBIGUOUS_MATCH", message: r.message ?? "Ambiguous match" },
+                };
+            }
+            return { toolResultText: r.ok ? `Selected "${targetValue}"` : r.message ?? "Search prompt failed", ok: r.ok };
+        }
+        case "workday_select_phone_code": {
+            const value = String(input.value ?? "");
+            const r = await workdaySelectPhoneCode(cdp, value);
+            return { toolResultText: r.ok ? `Phone code set to "${value}"` : r.message ?? "Phone code failed", ok: r.ok };
+        }
+        case "workday_save_continue": {
+            const saveId = typeof input.id === "number" ? input.id : undefined;
+            const beforeUrl = snap.url;
+            const r = await workdaySaveAndContinue(cdp, saveId);
+            if (r.ok) {
+                await sleep(400);
+                const navResult = await verifyNavigation(cdp, beforeUrl, 3000);
+                return { toolResultText: navResult.evidence, ok: true };
+            }
+            return { toolResultText: r.message ?? "Save and Continue failed", ok: false };
+        }
+        case "workday_select_radio": {
+            const fieldLabel = String(input.field_label ?? "");
+            const answer = String(input.answer ?? "yes");
+            const r = await workdaySelectRadio(cdp, fieldLabel, answer);
+            return { toolResultText: r.ok ? `Radio "${fieldLabel}" set to ${answer}` : r.message ?? "Radio failed", ok: r.ok };
+        }
+        case "verify_email": {
+            if (!emailVerifier) {
+                return {
+                    toolResultText: "No email verifier configured. Set GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD.",
+                    ok: false,
+                    blocker: { errorCode: "EMAIL_CREDENTIALS_REQUIRED", message: "Gmail IMAP credentials required." },
+                };
+            }
+            const start = sessionStart ?? new Date(Date.now() - 10 * 60 * 1000);
+            const result = await emailVerifier({
+                sessionStart: start,
+                company: input.company ? String(input.company) : undefined,
+                jobTitle: input.job_title ? String(input.job_title) : undefined,
+                platform: snap.url.includes("myworkday") ? "workday" : undefined,
+                applicationUrl: snap.url,
+            });
+            if (result.status === "blocked") {
+                return {
+                    toolResultText: result.blocker?.message ?? "Email verification failed",
+                    ok: false,
+                    blocker: { errorCode: result.blocker?.errorCode ?? "EMAIL_NOT_FOUND", message: result.blocker?.message ?? "" },
+                };
+            }
+            if (result.kind === "link" && result.link) {
+                return { toolResultText: `Magic link: ${result.link}`, ok: true };
+            }
+            if (result.code) {
+                return { toolResultText: `OTP code: ${result.code}`, ok: true };
+            }
+            return { toolResultText: "Verification email found but no code or link extracted", ok: false };
+        }
+        case "done":
+        case "stop":
+            // handled in the main loop before dispatch; if we get here something is off
+            return { toolResultText: `${name} acknowledged`, ok: true };
+        default:
+            return { toolResultText: `Unknown tool: ${name}`, ok: false };
+    }
+}
+// ---------------------------------------------------------------------------
+// Cache replay
+// ---------------------------------------------------------------------------
+async function replayCache(cdp, actions, elements) {
+    for (const action of actions) {
+        const id = typeof action.params.id === "number" ? action.params.id : undefined;
+        const el = id !== undefined ? elements.find((e) => e.id === id) : undefined;
+        const hints = el ? { role: el.role, label: el.label, tag: el.tag } : undefined;
+        switch (action.tool) {
+            case "fill": {
+                if (id === undefined)
+                    return false;
+                const r = await fillField(cdp, id, String(action.params.value ?? ""), hints);
+                if (!r.ok)
+                    return false;
+                break;
+            }
+            case "click": {
+                if (id === undefined)
+                    return false;
+                const r = await clickElement(cdp, id, hints);
+                if (!r.ok)
+                    return false;
+                break;
+            }
+            case "select_option": {
+                if (id === undefined)
+                    return false;
+                const r = await selectOption(cdp, id, String(action.params.value ?? ""), hints);
+                if (!r.ok)
+                    return false;
+                break;
+            }
+            default:
+            // Non-element actions (navigate, scroll) — skip
+        }
+        await sleep(150);
+    }
+    return true;
+}
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+function blocked(b, steps, llmCalls, cacheHits) {
+    return { status: "blocked", answer: `[${b.errorCode}] ${b.message}`, steps, blocker: b, llmCalls, cacheHits };
+}
+function textOf(content) {
+    return content.filter((b) => b.type === "text").map((b) => b.text).join(" ").trim();
+}
+function fingerprint(s) {
     let h = 5381;
     for (let i = 0; i < s.length; i++)
-        h = ((h << 5) + h + s.charCodeAt(i)) | 0;
-    return `${s.length}:${h}`;
+        h = ((h << 5) + h) ^ s.charCodeAt(i);
+    return `${s.length}:${(h >>> 0).toString(16)}`;
 }
-function flattenProfile(profile, prefix = "", out = {}) {
-    for (const [k, v] of Object.entries(profile || {})) {
-        const key = prefix ? `${prefix}.${k}` : k;
-        if (v == null)
-            continue;
-        if (typeof v === "object" && !Array.isArray(v)) {
-            flattenProfile(v, key, out);
+function saveCache(cache, key, url, actions) {
+    if (actions.length === 0)
+        return;
+    cache.set(key, { key, actions: [...actions], url, updatedAt: new Date().toISOString() });
+}
+function emit(onStep, evt) {
+    try {
+        onStep?.(evt);
+    }
+    catch { /* non-fatal */ }
+}
+async function waitForLoad(cdp, timeoutMs = 15000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            const res = await cdp.send("Runtime.evaluate", {
+                expression: "document.readyState",
+                returnByValue: true,
+            });
+            const state = res?.result?.value;
+            if (state === "complete" || state === "interactive")
+                return;
         }
-        else if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-            out[key] = String(v);
+        catch { /* ignore */ }
+        await sleep(150);
+    }
+}
+/**
+ * For SPAs (Workday React), readyState fires before the React tree renders.
+ * Poll for at least 1 accessible node or 5 DOM elements before proceeding.
+ * Gives up after 8s and proceeds anyway.
+ */
+async function waitForSpaSettle(cdp, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        try {
+            const ax = await cdp.send("Accessibility.getFullAXTree", {});
+            const nodes = ax?.nodes ?? [];
+            const interactive = nodes.filter((n) => !n.ignored && n.role?.value);
+            if (interactive.length > 2)
+                return;
+        }
+        catch { /* ignore */ }
+        await sleep(300);
+    }
+}
+function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+}
+/** Retry LLM calls on 429 rate-limit with exponential back-off (max 3 retries). */
+async function callLLMWithRetry(fn, params) {
+    const DELAYS = [15000, 30000, 60000]; // 15s, 30s, 60s
+    let lastErr;
+    for (let attempt = 0; attempt <= DELAYS.length; attempt++) {
+        try {
+            return await fn(params);
+        }
+        catch (e) {
+            const msg = String(e?.message ?? e ?? "");
+            const is429 = e?.status === 429 || msg.includes("429") || msg.includes("rate_limit") || msg.includes("rate limit");
+            if (is429 && attempt < DELAYS.length) {
+                const wait = DELAYS[attempt];
+                console.error(`[loop] rate-limited — waiting ${wait / 1000}s before retry ${attempt + 1}/${DELAYS.length}…`);
+                await sleep(wait);
+                lastErr = e;
+                continue;
+            }
+            throw e;
         }
     }
-    return out;
+    throw lastErr;
 }

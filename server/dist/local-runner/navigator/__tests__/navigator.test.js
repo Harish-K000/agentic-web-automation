@@ -19,6 +19,10 @@ const SAFETY_BLOCK = {
     status: "blocked", answer: "", steps: 2,
     blocker: { errorCode: "FINAL_SUBMIT_CONFIRMATION_REQUIRED", message: "approve?" },
 };
+const DET_MISS = {
+    status: "blocked", answer: "", steps: 1,
+    blocker: { errorCode: "DETERMINISTIC_MISS", message: "Save and Continue button not found." },
+};
 /**
  * Build NavigatorDeps that walk a scripted sequence of (layer, type) pairs.
  * Each planner iteration consumes the next entry.
@@ -36,7 +40,18 @@ function makeDeps(script, over = {}) {
         profile: {},
         snapshot: async () => {
             const idx = Math.min(i, script.length - 1);
-            const l = layer(script[idx]?.layer);
+            const entry = script[idx];
+            let over = entry?.layer ?? {};
+            // ats-form fixtures represent a real (fillable) form unless the test
+            // explicitly sets field info — so they exercise the fill path, not the
+            // no-fields gateway branch.
+            if (entry?.type === "ats-form" &&
+                over.fields === undefined &&
+                over.requiredMissing === undefined &&
+                over.requiredFilled === undefined) {
+                over = { ...over, requiredMissing: 1 };
+            }
+            const l = layer(over);
             layers.push(l);
             return l;
         },
@@ -128,6 +143,37 @@ describe("runNavigator", () => {
         expect(r.status).toBe("blocked");
         expect(r.blocker?.errorCode).toBe("FINAL_SUBMIT_CONFIRMATION_REQUIRED");
     });
+    it("hands a non-safety DETERMINISTIC_MISS from the Actor to the LLM fill-fallback, which completes", async () => {
+        let filled = 0;
+        const deps = makeDeps([{ type: "ats-form" }], {
+            runActorForForm: async () => DET_MISS,
+            fillForm: async () => { filled++; return { status: "complete", answer: "filled by LLM" }; },
+        });
+        const r = await runNavigator(deps);
+        expect(r.status).toBe("complete");
+        expect(filled).toBe(1);
+        expect(deps.events).toContain("autopilot:fill_fallback");
+    });
+    it("bubbles the original deterministic blocker when the fill-fallback also fails", async () => {
+        const deps = makeDeps([{ type: "ats-form" }], {
+            runActorForForm: async () => DET_MISS,
+            fillForm: async () => ({ status: "error", answer: "could not complete" }),
+        });
+        const r = await runNavigator(deps);
+        expect(r.status).toBe("blocked");
+        expect(r.blocker?.errorCode).toBe("DETERMINISTIC_MISS");
+    });
+    it("NEVER hands a safety blocker to the fill-fallback even when one is wired", async () => {
+        let filled = 0;
+        const deps = makeDeps([{ type: "ats-form" }], {
+            runActorForForm: async () => SAFETY_BLOCK,
+            fillForm: async () => { filled++; return { status: "complete", answer: "x" }; },
+        });
+        const r = await runNavigator(deps);
+        expect(r.status).toBe("blocked");
+        expect(r.blocker?.errorCode).toBe("FINAL_SUBMIT_CONFIRMATION_REQUIRED");
+        expect(filled).toBe(0);
+    });
     it("signs in, then proceeds to the form and completes", async () => {
         const deps = makeDeps([
             { type: "login" },
@@ -186,6 +232,23 @@ describe("runNavigator", () => {
         const r = await runNavigator(deps);
         expect(r.status).toBe("blocked");
         expect(r.blocker?.errorCode).toBe("AUTH_REQUIRED");
+    });
+    it("hands a repeatedly-stuck page to the step-brain ONCE before blocking NAVIGATOR_STUCK", async () => {
+        const fixed = { fingerprint: "stuck-rescue-fp", url: "https://x.com/login" };
+        const deps = makeDeps([{ type: "login", layer: fixed }, { type: "login", layer: fixed }, { type: "login", layer: fixed }], { handleSignIn: async () => ({ ok: true }) } // succeeds but never advances
+        );
+        const r = await runNavigator(deps);
+        expect(r.status).toBe("blocked");
+        expect(r.blocker?.errorCode).toBe("NAVIGATOR_STUCK");
+        expect(deps.events).toContain("autopilot:stuck_rescue");
+        expect(deps.calls.takeStep).toBe(1); // exactly one rescue per key
+    });
+    it("lets the step-brain follow the apply link when aggregator extraction misses", async () => {
+        const deps = makeDeps([{ type: "aggregator-listing" }, { type: "ats-form" }], { followAggregator: async () => ({ ok: false, blocker: { errorCode: "NAVIGATOR_STUCK", message: "no link found" } }) });
+        const r = await runNavigator(deps);
+        expect(deps.events).toContain("autopilot:aggregator_rescue");
+        expect(deps.calls.takeStep).toBe(1);
+        expect(r.status).toBe("complete"); // re-classified to the ats-form, which completes
     });
     it("returns max_moves when the budget is exhausted without resolution", async () => {
         // Every page is a distinct unknown that the step-brain 'advances' but never resolves.

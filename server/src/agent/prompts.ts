@@ -6,7 +6,8 @@
  */
 
 import type { Snapshot, SnapshotElement } from "../perception/snapshot.js";
-import type { Message, ContentBlockText } from "../llm/client.js";
+import type { Screenshot } from "../perception/screenshot.js";
+import type { Message, ContentBlock, ContentBlockText } from "../llm/client.js";
 
 // ---------------------------------------------------------------------------
 // System prompt
@@ -46,32 +47,206 @@ Use the available tools to interact with the page, one action per response.
 - Never click a final submit button unless the task explicitly grants permission.
 - Fill required fields before optional ones.
 - Prefer resolve_profile_value over guessing values.
+
+## Screenshot (when provided)
+When a page screenshot accompanies the element list, each interactive element is
+outlined with a colored box labeled with its numeric id — the SAME id you pass to
+tools. Use the screenshot to disambiguate icon-only buttons or controls that share a
+label, and confirm you are clicking the right element before acting.
 `;
 
 // ---------------------------------------------------------------------------
 // Snapshot formatter
 // ---------------------------------------------------------------------------
 
+/** Per-element state from the previous step, used to compute change markers. */
+export type PrevState = Map<
+  number,
+  { value: string; disabled: boolean; checked?: boolean; role: string; label: string }
+>;
+
+/** Build a PrevState map from a snapshot's elements (call after each step). */
+export function buildPrevState(snapshot: Snapshot): PrevState {
+  const m: PrevState = new Map();
+  for (const el of snapshot.elements) {
+    m.set(el.id, {
+      value: el.value,
+      disabled: el.disabled,
+      checked: el.checked,
+      role: el.role,
+      label: el.label,
+    });
+  }
+  return m;
+}
+
+/** Render one element line (without the change marker). */
+function elementLine(el: SnapshotElement): string {
+  const req = el.required ? " required=true" : "";
+  const inv = el.invalid ? " invalid=true" : "";
+  const val = el.value ? ` value=${JSON.stringify(el.value)}` : ' value=""';
+  const dis = el.disabled ? " (disabled)" : "";
+  return `[${el.id}] ${el.role || el.tag} "${el.label}"${req}${inv}${val}${dis}`;
+}
+
+/** Compute the trailing change marker(s) for an element vs the previous step. */
+function changeMarker(el: SnapshotElement, prev?: PrevState): string {
+  let marker = "";
+  if (prev) {
+    const p = prev.get(el.id);
+    if (!p) {
+      marker += " (new)";
+    } else if (
+      p.value !== el.value ||
+      p.disabled !== el.disabled ||
+      p.checked !== el.checked ||
+      p.role !== el.role ||
+      p.label !== el.label
+    ) {
+      marker += " (changed)";
+    }
+  }
+  if (el.occluded) marker += " (occluded)";
+  return marker;
+}
+
+// Size-cap thresholds — keep short forms verbatim, collapse only long pages.
+const COLLAPSE_THRESHOLD = 80; // below this, render every element
+const HARD_CAP = 120; // max element lines rendered
+const SUMMARY_NAME_LIMIT = 10; // names listed in a collapse summary line
+
+const FIELD_ROLES = new Set([
+  "textbox", "combobox", "spinbutton", "slider", "searchbox",
+  "checkbox", "radio", "listbox", "switch",
+]);
+
+/** A control is anything that isn't a fillable field (button/link/tab/…). */
+function isControl(el: SnapshotElement): boolean {
+  return !FIELD_ROLES.has(el.role);
+}
+
+/** Lower = higher priority to keep when over the hard cap. */
+function keepPriority(el: SnapshotElement, marker: string): number {
+  if (isControl(el)) return 0; // navigation must always survive
+  if (el.required) return 1;
+  if (el.invalid) return 2;
+  if (marker.includes("(changed)") || marker.includes("(new)")) return 3;
+  if (!el.value) return 4; // empty optional field
+  return 5;
+}
+
 /**
  * Serialize a Snapshot into the compact indexed text the LLM sees.
- * Format: [id] role "label" required=true|false value="current"
+ * Format: [id] role "label" required=true|false value="current" (changed|new|occluded)
+ * When `prev` is supplied, each line is annotated with what changed since last step.
+ *
+ * Above COLLAPSE_THRESHOLD elements, filled+stable+valid+optional fields collapse into
+ * a single summary line; if the remaining set still exceeds HARD_CAP, the lowest-priority
+ * fields are dropped (controls are never dropped).
  */
-export function formatSnapshot(snapshot: Snapshot): string {
-  const lines: string[] = [
+export function formatSnapshot(snapshot: Snapshot, prev?: PrevState): string {
+  const header = [
     `URL: ${snapshot.url}`,
     `Title: ${snapshot.title}`,
     "",
     "Page elements:",
   ];
 
-  for (const el of snapshot.elements) {
-    const req = el.required ? " required=true" : "";
-    const val = el.value ? ` value=${JSON.stringify(el.value)}` : ' value=""';
-    const dis = el.disabled ? " (disabled)" : "";
-    lines.push(`[${el.id}] ${el.role || el.tag} "${el.label}"${req}${val}${dis}`);
+  const els = snapshot.elements;
+
+  // Small page: render everything, unchanged behavior (plus markers).
+  if (els.length <= COLLAPSE_THRESHOLD) {
+    return [...header, ...els.map((el) => elementLine(el) + changeMarker(el, prev))].join("\n");
+  }
+
+  // Large page: split into rendered vs collapsed.
+  const rendered: Array<{ el: SnapshotElement; marker: string }> = [];
+  const collapsed: SnapshotElement[] = [];
+
+  for (const el of els) {
+    const marker = changeMarker(el, prev);
+    const changed = marker.includes("(changed)") || marker.includes("(new)");
+    const actionable =
+      isControl(el) || !el.value || el.required || el.invalid || changed;
+    if (actionable) rendered.push({ el, marker });
+    else collapsed.push(el);
+  }
+
+  // Hard cap: drop lowest-priority rendered elements, preserving document order.
+  let dropped = 0;
+  let kept = rendered;
+  if (rendered.length > HARD_CAP) {
+    const ordered = rendered
+      .map((r, i) => ({ ...r, i }))
+      .sort((a, b) => keepPriority(a.el, a.marker) - keepPriority(b.el, b.marker) || a.i - b.i);
+    const keepSet = new Set(ordered.slice(0, HARD_CAP).map((r) => r.i));
+    kept = rendered.filter((_, i) => keepSet.has(i));
+    dropped = rendered.length - kept.length;
+  }
+
+  const lines = [...header, ...kept.map((r) => elementLine(r.el) + r.marker)];
+
+  if (collapsed.length > 0) {
+    const names = collapsed.slice(0, SUMMARY_NAME_LIMIT).map((e) => e.label || `#${e.id}`);
+    const more = collapsed.length > SUMMARY_NAME_LIMIT ? ` (+${collapsed.length - SUMMARY_NAME_LIMIT} more)` : "";
+    lines.push(`# ${collapsed.length} filled fields hidden: ${names.join(", ")}${more}`);
+  }
+  if (dropped > 0) {
+    lines.push(`# ${dropped} more elements hidden (size cap)`);
   }
 
   return lines.join("\n");
+}
+
+// ---------------------------------------------------------------------------
+// Vision wiring
+// ---------------------------------------------------------------------------
+
+/** Vision is active only when not disabled AND the provider accepts images natively. */
+export function visionEnabled(useVision: boolean | undefined, capabilityVision: string): boolean {
+  return useVision !== false && capabilityVision === "native";
+}
+
+/**
+ * Build the perception user-turn content: plain snapshot text when there's no
+ * image, or a [text, image] block array when a set-of-marks screenshot is present.
+ */
+export function buildPerceptionContent(
+  text: string,
+  image: Screenshot | null,
+): string | ContentBlock[] {
+  if (!image) return text;
+  return [
+    { type: "text", text },
+    { type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } },
+  ];
+}
+
+const OMITTED_IMAGE_STUB = "# earlier screenshot omitted";
+
+/**
+ * Keep only the last `keep` image-bearing user turns; replace images in older turns
+ * with a text stub. Bounds image-token growth on long applications.
+ */
+export function compactImages(messages: Message[], keep = 2): Message[] {
+  const imageTurns: number[] = [];
+  messages.forEach((m, i) => {
+    if (Array.isArray(m.content) && m.content.some((b) => (b as ContentBlock).type === "image")) {
+      imageTurns.push(i);
+    }
+  });
+  const keepSet = new Set(imageTurns.slice(-keep));
+
+  return messages.map((m, i) => {
+    if (!Array.isArray(m.content)) return m;
+    if (!m.content.some((b) => (b as ContentBlock).type === "image")) return m;
+    if (keepSet.has(i)) return m;
+    const stripped: ContentBlock[] = m.content.filter(
+      (b) => (b as ContentBlock).type !== "image",
+    ) as ContentBlock[];
+    stripped.push({ type: "text", text: OMITTED_IMAGE_STUB });
+    return { ...m, content: stripped };
+  });
 }
 
 // ---------------------------------------------------------------------------

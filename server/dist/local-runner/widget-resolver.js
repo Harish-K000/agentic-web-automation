@@ -41,6 +41,7 @@
  *   - Sensitive-looking fields are redacted before any processing.
  */
 import { NetworkCapture } from "./network-capture.js";
+import { scrollToOption } from "./virtual-scroll.js";
 import { rankCandidates } from "../browser-agent/util/fuzzy.js";
 import { getPolicyForIntent, deriveRequiredToken, applyPolicy, } from "./matching-policy.js";
 import { classifyWidget } from "./widget-classifier.js";
@@ -393,6 +394,12 @@ async function mountChosenOption(page, fieldLocator, label, config, timeoutMs) {
     await scoped.press("Enter").catch(() => { });
     if (await waitForOptionVisible(page, label, Math.min(timeoutMs, 1500)))
         return true;
+    // Virtualized lists drop off-screen rows from the DOM, so the filtered option
+    // may exist but be unmounted. Scroll the list to mount + reveal it (bounded).
+    if (await scrollToOption(page, label, { budgetMs: Math.min(timeoutMs * 4, 6000) })) {
+        if (await waitForOptionVisible(page, label, Math.min(timeoutMs, 1500)))
+            return true;
+    }
     // Conditional: click a stable search button once, then wait again.
     const buttonSelectors = (config.searchBehavior?.searchButtonSelectors ?? []).filter(isStableSelector);
     for (const sel of buttonSelectors) {

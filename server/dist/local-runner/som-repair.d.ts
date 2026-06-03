@@ -18,8 +18,19 @@
  */
 import type { Page } from "playwright-core";
 import type { BlockerInfo } from "../browser-agent/types.js";
-import type { SomMark } from "./som-overlay.js";
 import { type CallLLMParams } from "../llm/client.js";
+export type { SomMark, GeneratedMarks } from "../browser-agent/perception/vision/element-highlighter.js";
+export interface ElementMeta {
+    interactive: boolean;
+    visible: boolean;
+    disabled: boolean;
+    width: number;
+    height: number;
+    inViewport: boolean;
+    covered: boolean;
+}
+/** Decide whether an element qualifies as a SoM mark. Pure. */
+export declare function isMarkable(m: ElementMeta): boolean;
 export type SomDecisionKind = "click_mark" | "type_mark" | "press_key" | "dismiss_overlay" | "cannot_decide";
 export interface SomDecision {
     decision: SomDecisionKind;
@@ -126,4 +137,3 @@ export declare function createLlmSomBrain(opts?: {
     callLLMFn?: CallLLMFn;
 }): SomBrain;
 export declare function buildSomUserMessage(input: SomBrainInput): string;
-export {};

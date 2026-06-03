@@ -77,7 +77,12 @@ export async function startApplication(executeTool, currentUrl, tabId) {
         ...tabArgs,
     });
     const newUrl = urlResult.output ?? "";
-    const advanced = /\/apply\b/i.test(newUrl);
+    // Require advancement to a MORE specific apply URL (applyManually or a step path),
+    // not just the base /apply URL we may have started from.
+    const wasAtApply = /\/apply\/?$|\/apply\?/i.test(currentUrl);
+    const advanced = wasAtApply
+        ? /\/apply\/|applyManually/i.test(newUrl) // must navigate PAST the gateway
+        : /\/apply\b/i.test(newUrl); // any /apply path is an advancement
     return {
         ok: advanced || clickResult.output?.clicked === true,
     };
@@ -482,7 +487,7 @@ export async function uploadFile(executeTool, filePath, tabId) {
         return {
             ok: false,
             blocker: {
-                errorCode: "USER_INPUT_REQUIRED",
+                errorCode: "DETERMINISTIC_MISS",
                 message: "No file input found on the page. Resume upload may be on a different step.",
             },
         };
@@ -520,7 +525,7 @@ export async function clickSaveAndContinue(executeTool, ref, tabId) {
             ...tabArgs,
         });
         if (!result.output?.clicked) {
-            return { ok: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: "Save and Continue button not found." } };
+            return { ok: false, blocker: { errorCode: "DETERMINISTIC_MISS", message: "Save and Continue button not found." } };
         }
     }
     await sleep(600);

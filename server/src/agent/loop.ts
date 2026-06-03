@@ -16,8 +16,10 @@
  * crawl4ai's explicit `done` signal. No code copied.
  */
 
-import { callLLM as defaultCallLLM } from "../llm/client.js";
+import { callLLM as defaultCallLLM, getActiveCapabilities } from "../llm/client.js";
+import { getModelConfig } from "../llm/config.js";
 import { captureSnapshot } from "../perception/snapshot.js";
+import { withMarks } from "../perception/set-of-marks.js";
 import {
   fillField,
   clickElement,
@@ -36,10 +38,15 @@ import {
 import {
   buildSystemPrompt,
   formatSnapshot,
+  buildPrevState,
   buildInitialMessages,
   appendAssistantTurn,
   appendToolResult,
   requiredFieldSummary,
+  visionEnabled,
+  buildPerceptionContent,
+  compactImages,
+  type PrevState,
 } from "./prompts.js";
 import { AGENT_TOOLS, WORKDAY_TOOLS } from "./tools.js";
 import {
@@ -62,7 +69,6 @@ import type {
 import type { CdpLike } from "../browser/cdp.js";
 
 const DEFAULT_MAX_STEPS = 60;
-const DEFAULT_MODEL = "claude-haiku-4-5-20251001";
 
 // ---------------------------------------------------------------------------
 // Public entry-point
@@ -88,6 +94,12 @@ export async function runAgentLoop(
   const sessionStart = new Date();
 
   const callLLM: LLMCallFn = opts.callLLM ?? defaultCallLLM;
+  // Model resolution: explicit opts.model wins, else the active provider's
+  // configured model from models.properties.
+  const cfg = getModelConfig();
+  const defaultModel = cfg.provider === "ollama" ? cfg.ollama.model : cfg.bedrock.model;
+  // Vision: attach a set-of-marks screenshot each step when enabled and supported.
+  const visionActive = visionEnabled(opts.useVision, getActiveCapabilities().vision);
   const cache = opts.cache ?? (cacheDir ? new ActCache(cacheDir) : ActCache.inMemory());
   const guard = new LoopGuard();
   let step = 0;
@@ -99,6 +111,8 @@ export async function runAgentLoop(
     try {
       await cdp.send("Page.navigate", { url });
       await waitForLoad(cdp);
+      // Extra settle for SPAs (Workday React hydrates after readyState=complete)
+      await waitForSpaSettle(cdp);
     } catch (e: any) {
       return blocked({ errorCode: "AUTH_REQUIRED", message: `Navigate failed: ${e?.message}` }, 0, llmCalls, cacheHits);
     }
@@ -107,6 +121,8 @@ export async function runAgentLoop(
   // Message history — grows across steps (the LLM sees the conversation)
   let messages = buildInitialMessages(task, "");
   let successfulActions: LoopAction[] = [];
+  // Previous-step element state, for change markers in the snapshot text.
+  let prevState: PrevState | undefined;
 
   while (step < maxSteps) {
     if (signal?.aborted) {
@@ -123,7 +139,8 @@ export async function runAgentLoop(
       );
     }
 
-    const snapshotText = formatSnapshot(snap);
+    const snapshotText = formatSnapshot(snap, prevState);
+    prevState = buildPrevState(snap);
     emit(onStep, { step, type: "perception", detail: `${snap.elements.length} elements, url=${snap.url}` });
 
     // ── Cache check ─────────────────────────────────────────────────────────
@@ -146,13 +163,20 @@ export async function runAgentLoop(
     }
 
     // ── LLM decision ────────────────────────────────────────────────────────
-    // Rebuild messages with the fresh snapshot as the last user turn
-    if (messages.length <= 1) {
-      messages = buildInitialMessages(task, snapshotText);
+    // Set-of-marks screenshot (best-effort; null when disabled or capture fails).
+    const screenshot = visionActive ? await withMarks(cdp, snap.elements) : null;
+    const isFirstTurn = messages.length <= 1;
+    const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
+    const perceptionContent = buildPerceptionContent(turnText, screenshot);
+
+    // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn
+    if (isFirstTurn) {
+      messages = [{ role: "user", content: perceptionContent }];
     } else {
-      // Append fresh snapshot as a new user message
-      messages = [...messages, { role: "user" as const, content: snapshotText }];
+      messages = [...messages, { role: "user", content: perceptionContent }];
     }
+    // Bound image-token growth: keep only the 2 most recent screenshots.
+    if (visionActive) messages = compactImages(messages, 2);
 
     // Use Workday-specific tools when on a Workday page
     const isWorkday = snap.url.includes("myworkday") || snap.url.includes("myworkdayjobs");
@@ -161,11 +185,11 @@ export async function runAgentLoop(
     let llmResponse: Awaited<ReturnType<LLMCallFn>>;
     try {
       llmCalls++;
-      llmResponse = await callLLM({
+      llmResponse = await callLLMWithRetry(callLLM, {
         messages,
         system: buildSystemPrompt(),
         tools: activeTools,
-        model: DEFAULT_MODEL,
+        model: opts.model ?? defaultModel,
         signal,
       });
     } catch (e: any) {
@@ -548,6 +572,50 @@ async function waitForLoad(cdp: CdpLike, timeoutMs = 15000): Promise<void> {
   }
 }
 
+/**
+ * For SPAs (Workday React), readyState fires before the React tree renders.
+ * Poll for at least 1 accessible node or 5 DOM elements before proceeding.
+ * Gives up after 8s and proceeds anyway.
+ */
+async function waitForSpaSettle(cdp: CdpLike, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const ax = await cdp.send<any>("Accessibility.getFullAXTree", {});
+      const nodes = ax?.nodes ?? [];
+      const interactive = nodes.filter((n: any) => !n.ignored && n.role?.value);
+      if (interactive.length > 2) return;
+    } catch { /* ignore */ }
+    await sleep(300);
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Retry LLM calls on 429 rate-limit with exponential back-off (max 3 retries). */
+async function callLLMWithRetry(
+  fn: LLMCallFn,
+  params: Parameters<LLMCallFn>[0],
+): Promise<Awaited<ReturnType<LLMCallFn>>> {
+  const DELAYS = [15000, 30000, 60000]; // 15s, 30s, 60s
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= DELAYS.length; attempt++) {
+    try {
+      return await fn(params);
+    } catch (e: any) {
+      const msg = String(e?.message ?? e ?? "");
+      const is429 = e?.status === 429 || msg.includes("429") || msg.includes("rate_limit") || msg.includes("rate limit");
+      if (is429 && attempt < DELAYS.length) {
+        const wait = DELAYS[attempt]!;
+        console.error(`[loop] rate-limited — waiting ${wait / 1000}s before retry ${attempt + 1}/${DELAYS.length}…`);
+        await sleep(wait);
+        lastErr = e;
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
 }

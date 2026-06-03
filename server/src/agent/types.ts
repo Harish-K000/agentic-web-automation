@@ -66,6 +66,10 @@ export interface AgentOptions {
   onStep?: (event: StepEvent) => void;
   /** Inject a custom LLM fn for testing. Defaults to llm/client.ts callLLM. */
   callLLM?: LLMCallFn;
+  /** LLM model ID override (default: the active provider's configured model). */
+  model?: string;
+  /** Attach a set-of-marks screenshot each step (default true; needs a vision provider). */
+  useVision?: boolean;
   /** Gmail IMAP email verifier for OTP/magic-link steps. */
   emailVerifier?: import("../domain/gmail/types.js").EmailVerifier;
   /** Directory for the act-cache JSON. Defaults to process.cwd()/cache. */

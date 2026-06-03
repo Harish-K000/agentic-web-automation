@@ -1,1 +1,9 @@
 node_modules/
+dist/
+runs/
+.local-agent/
+*.log
+.tsc_out.txt
+.vitest_out.txt
+.fails.txt
+.fd.txt

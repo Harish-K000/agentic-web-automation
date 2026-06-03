@@ -77,6 +77,7 @@ export class LocalBrowser {
             case "find":
                 return await this.find(String(input.query || ""));
             case "form_input":
+            case "select_option": // alias: form_input handles both native <select> and custom dropdowns
                 return await this.formInput(String(input.ref || ""), input.value);
             case "computer":
                 return await this.computer(input);

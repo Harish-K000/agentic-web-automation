@@ -9,7 +9,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "fs";
 import { join } from "path";
-import { isMarkable } from "../som-overlay.js";
+import { isMarkable } from "../som-repair.js";
 import { parseSomDecision, validateDecision, attemptSomRepair, SomGuard, isSomTriggerBlocker, } from "../som-repair.js";
 // ---------------------------------------------------------------------------
 // isMarkable

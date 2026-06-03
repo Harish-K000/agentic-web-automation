@@ -20,6 +20,7 @@
 import { join, resolve } from "path";
 import { readFile, writeFile, mkdir } from "fs/promises";
 import { runAgentLoop } from "../agent/loop.js";
+import { LOCAL_AGENT_TOOLS } from "../agent/tools.js";
 import { LocalBrowser } from "./browser.js";
 import { CdpSession, createOrAttachTarget } from "./cdp.js";
 import { LearningStore } from "./learning-store.js";
@@ -425,6 +426,7 @@ Amazon Bedrock (provider) — pick ONE auth mode:
         profile,
         previouslyCompleted,
         model: modelOverride,
+        tools: LOCAL_AGENT_TOOLS,
         onPayload: (event) => backgroundLog(logger.recordPayload(event)),
         onIssue: (event) => backgroundLog(logger.recordIssue(event)),
         onUsage: (usage) => {

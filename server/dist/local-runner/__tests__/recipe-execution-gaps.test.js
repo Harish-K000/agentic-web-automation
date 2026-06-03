@@ -53,7 +53,7 @@ describe("recipe-executor missing-field handling", () => {
         };
         const res = await executeRecipe(recipe({ actions: [{ type: "FillField", fieldIntent: "firstName" }] }), ctx);
         expect(res.ok).toBe(false);
-        expect(res.failure?.blocker.errorCode).toBe("USER_INPUT_REQUIRED");
+        expect(res.failure?.blocker.errorCode).toBe("DETERMINISTIC_MISS");
         expect(res.failure?.fieldIntent).toBe("firstName");
     });
     it("skips an OPTIONAL action whose field is missing, without failing", async () => {
@@ -354,7 +354,7 @@ describe("recipe-executor SoM repair wiring", () => {
         };
         const res = await executeRecipe(recipe({ actions: [{ type: "FillField", fieldIntent: "firstName" }] }), ctx);
         expect(res.ok).toBe(true);
-        expect(somCalls).toEqual(["missing-field:firstName:USER_INPUT_REQUIRED"]);
+        expect(somCalls).toEqual(["missing-field:firstName:DETERMINISTIC_MISS"]);
     });
     it("missing required field returns the original structured failure when somRepair fails", async () => {
         let calls = 0;
@@ -367,7 +367,7 @@ describe("recipe-executor SoM repair wiring", () => {
         };
         const res = await executeRecipe(recipe({ actions: [{ type: "FillField", fieldIntent: "firstName" }] }), ctx);
         expect(res.ok).toBe(false);
-        expect(res.failure?.blocker.errorCode).toBe("USER_INPUT_REQUIRED");
+        expect(res.failure?.blocker.errorCode).toBe("DETERMINISTIC_MISS");
         expect(res.failure?.fieldIntent).toBe("firstName");
         expect(calls).toBe(1);
     });

@@ -5,7 +5,6 @@
  *   - network-capture: candidate extraction, redaction, traversal
  *   - widget-schema-store: CRUD, scoring, deprioritization
  *   - widget-resolver: ranking, ambiguity guard, commit check, learning
- *   - service-worker nudge strings: must not reference low-level tools
  *
  * The resolver flow tests use a fake NetworkCapture that bypasses the
  * Playwright response listener and injects pre-built candidates directly,
@@ -13,7 +12,6 @@
  * a real browser.
  */
 import { describe, it, expect, beforeEach } from "vitest";
-import { readFile } from "fs/promises";
 import { join } from "path";
 import { tmpdir } from "os";
 import { mkdtemp } from "fs/promises";
@@ -401,61 +399,5 @@ describe("Workday-style remote dropdown fixture", () => {
         const r = await simulateResolve(allOptions, "Texas");
         expect(r.ok).toBe(true);
         expect(r.selectedText).toBe("Texas");
-    });
-});
-// ---------------------------------------------------------------------------
-// Part A Cleanup — nudge strings must not reference low-level tools
-// ---------------------------------------------------------------------------
-describe("service-worker nudge strings (Part A cleanup)", () => {
-    const LOW_LEVEL_TOOLS = [
-        "read_page",
-        "form_input",
-        "computer",
-        "navigate",
-        "file_upload",
-        "tabs_context",
-        "get_page_text",
-        "find",
-        "javascript_tool",
-        "verify_action",
-        "run_script",
-    ];
-    const ALLOWED_TOOLS = [
-        "browser_run_task",
-        "browser_continue",
-        "browser_status",
-        "browser_stop",
-    ];
-    it("genericNudge and jobNudge in service-worker.js reference only high-level tools", async () => {
-        const swPath = join(__dirname, "../../../../src/background/service-worker.js");
-        const source = await readFile(swPath, "utf8");
-        // Extract nudge strings — they are declared as const inside runAgentLoop
-        const genericMatch = source.match(/const genericNudge = `([^`]+)`/);
-        const jobMatch = source.match(/const jobNudge = `([^`]+)`/);
-        expect(genericMatch, "genericNudge not found in service-worker.js").toBeTruthy();
-        expect(jobMatch, "jobNudge not found in service-worker.js").toBeTruthy();
-        const genericNudge = genericMatch[1];
-        const jobNudge = jobMatch[1];
-        for (const tool of LOW_LEVEL_TOOLS) {
-            expect(genericNudge, `genericNudge must not mention '${tool}'`).not.toContain(tool);
-            expect(jobNudge, `jobNudge must not mention '${tool}'`).not.toContain(tool);
-        }
-        // At least one high-level tool should be mentioned
-        const bothNudges = genericNudge + " " + jobNudge;
-        const mentionsHighLevel = ALLOWED_TOOLS.some((t) => bothNudges.includes(t));
-        expect(mentionsHighLevel, "nudges should reference at least one high-level tool").toBe(true);
-    });
-    it("TASK log label reflects blocked status (not TASK COMPLETE)", async () => {
-        const swPath = join(__dirname, "../../../../src/background/service-worker.js");
-        const source = await readFile(swPath, "utf8");
-        // The TASK_BLOCKED label must be present
-        expect(source).toContain("TASK BLOCKED");
-        // The TASK_COMPLETE label should only appear when status === 'completed'
-        const taskLogSection = source.match(/const _taskLogLabel[\s\S]{0,300}/);
-        expect(taskLogSection[0]).toContain("'completed'");
-        expect(taskLogSection[0]).toContain("TASK COMPLETE");
-        expect(taskLogSection[0]).toContain("TASK BLOCKED");
-        expect(taskLogSection[0]).toContain("TASK FAILED");
-        expect(taskLogSection[0]).toContain("TASK STOPPED");
     });
 });

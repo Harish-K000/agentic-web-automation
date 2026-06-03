@@ -34,6 +34,7 @@
  * snapshot / verification). This file is the "act" engine.
  */
 import { chromium } from "playwright-core";
+import { ensureElementActionable, robustClick } from "../browser-agent/perception/dom/dom-service.js";
 import { resolveLocator, mapKeyChord, } from "./playwright-locator.js";
 import { autoSelect, } from "../browser-agent/util/fuzzy.js";
 const DEFAULT_ACTION_TIMEOUT_MS = 4000;
@@ -185,6 +186,10 @@ export class PlaywrightBrowser {
         const { locator, kind } = resolved;
         const value = input.value;
         try {
+            // Scroll element into viewport center before any interaction
+            // (handles Workday sticky headers/footers intercepting Playwright's auto-scroll)
+            if (desc.ref)
+                await ensureElementActionable(this.page, desc.ref).catch(() => { });
             // Native <select> → selectOption by label/value
             if (kind === "select") {
                 await locator.selectOption([{ label: String(value) }, { value: String(value) }], { timeout: this.actionTimeout }).catch(async () => {
@@ -248,11 +253,23 @@ export class PlaywrightBrowser {
                     return resolved.toolResult;
                 const loc = resolved.locator;
                 try {
+                    // Scroll element into view before clicking (handles sticky overlays)
+                    if (desc.ref)
+                        await ensureElementActionable(this.page, desc.ref).catch(() => { });
                     if (action === "hover") {
                         await loc.hover({ timeout: this.actionTimeout });
                     }
                     else if (action === "right_click") {
                         await loc.click({ button: "right", timeout: this.actionTimeout });
+                    }
+                    else if (action === "left_click") {
+                        // robustClick: handles overlay-intercepted clicks via dispatchEvent/CDP fallback
+                        if (desc.ref) {
+                            await robustClick(this.page, desc.ref);
+                        }
+                        else {
+                            await loc.click({ clickCount: 1, timeout: this.actionTimeout });
+                        }
                     }
                     else {
                         const clickCount = action === "double_click" ? 2 : action === "triple_click" ? 3 : 1;

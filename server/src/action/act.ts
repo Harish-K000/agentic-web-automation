@@ -13,6 +13,10 @@
  */
 
 import type { CdpLike } from "../browser/cdp.js";
+import { captureSnapshot } from "../perception/snapshot.js";
+
+/** Roles an opened ARIA dropdown renders its choices as. */
+const OPTION_ROLES = new Set(["option", "menuitem", "treeitem", "radio"]);
 
 export interface ActResult {
   ok: boolean;
@@ -170,11 +174,25 @@ export async function selectOption(
     const v = res?.result?.value;
     if (v?.ok && !v.needsSearch) return { ok: true, output: `Selected "${value}"` };
 
-    // For ARIA widgets: wait briefly for the dropdown to open, then click the option
+    // ARIA widget: the dropdown is now open. Recapture the AX tree — it spans
+    // OPEN/CLOSED/NESTED shadow roots natively — and click the matching option by
+    // its backendNodeId. This pierces shadow DOM where a page-context
+    // querySelectorAll cannot.
     await sleep(300);
+    const want = value.toLowerCase();
+    const fresh = await captureSnapshot(cdp).catch(() => null);
+    const match = fresh?.elements.find(
+      (e) => OPTION_ROLES.has(e.role) && e.label.toLowerCase().includes(want),
+    );
+    if (match) {
+      const click = await clickElement(cdp, match.id, { role: match.role, label: match.label, tag: match.tag });
+      if (click.ok) return { ok: true, output: `Selected ARIA option "${value}"` };
+    }
+
+    // Last-resort fallback: light-DOM page-context scan (no shadow piercing).
     const clicked = await cdp.send<any>("Runtime.evaluate", {
       expression: `(function(val) {
-        const opts = document.querySelectorAll('[role="option"], [role="menuitem"]');
+        const opts = document.querySelectorAll('[role="option"], [role="menuitem"], [role="treeitem"], [role="radio"]');
         for (const o of opts) {
           if (o.textContent.trim().toLowerCase().includes(val.toLowerCase())) {
             o.click();

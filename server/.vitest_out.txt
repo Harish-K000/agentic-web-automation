@@ -1,9 +1,0 @@
-
- RUN  v4.1.2 D:/Code/Git/job_apply/job-auto-apply/server
-
-
- Test Files  1 passed (1)
-      Tests  30 passed (30)
-   Start at  18:18:17
-   Duration  816ms (transform 207ms, setup 0ms, import 558ms, tests 81ms, environment 0ms)
-

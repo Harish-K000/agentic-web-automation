@@ -17,6 +17,8 @@ import { resolveCredentials, refreshClaudeToken, saveClaudeCredentials, } from "
 import { callVertexLLM, isVertexConfigured, VERTEX_CAPABILITIES } from "./vertex.js";
 import { callDeepSeekLLM, isDeepSeekConfigured, DEEPSEEK_CAPABILITIES } from "./deepseek.js";
 import { callBedrockLLM, isBedrockConfigured, BEDROCK_CAPABILITIES } from "./bedrock.js";
+import { callOllamaLLM, OLLAMA_CAPABILITIES } from "./ollama.js";
+import { getModelConfig } from "./config.js";
 // Phase 7.6 — Anthropic transport capabilities. The Anthropic SDK call below
 // IS the Anthropic adapter for now; when a second Anthropic-compatible transport
 // is added this declaration moves into providers/anthropic.ts.
@@ -74,24 +76,31 @@ const PROVIDER_REGISTRY = [
     { isConfigured: isDeepSeekConfigured, call: callDeepSeekLLM, capabilities: DEEPSEEK_CAPABILITIES },
     { isConfigured: isBedrockConfigured, call: callBedrockLLM, capabilities: BEDROCK_CAPABILITIES },
 ];
+/**
+ * Active provider table — exactly two, chosen explicitly by models.properties.
+ * (The Vertex/DeepSeek/Anthropic code below is retained but no longer selected.)
+ */
+const ACTIVE_PROVIDERS = {
+    bedrock: { call: callBedrockLLM, capabilities: BEDROCK_CAPABILITIES },
+    ollama: { call: callOllamaLLM, capabilities: OLLAMA_CAPABILITIES },
+};
 /** Return the capabilities of the provider that callLLM() will dispatch to. */
 export function getActiveCapabilities() {
-    for (const p of PROVIDER_REGISTRY) {
-        if (p.isConfigured())
-            return p.capabilities;
-    }
-    return ANTHROPIC_CAPABILITIES;
+    return ACTIVE_PROVIDERS[getModelConfig().provider].capabilities;
 }
 /** Convenience: the name of the active provider. */
 export function getActiveProviderName() {
     return getActiveCapabilities().name;
 }
 export async function callLLM(params) {
-    // Phase 7.6 — dispatch via the provider registry. First configured wins.
-    for (const p of PROVIDER_REGISTRY) {
-        if (p.isConfigured())
-            return p.call(params);
-    }
+    // Explicit provider selection from models.properties (bedrock | ollama).
+    return ACTIVE_PROVIDERS[getModelConfig().provider].call(params);
+}
+/**
+ * Legacy direct-Anthropic SDK path. No longer reachable via callLLM (provider
+ * selection is now config-driven), kept for reference / potential reuse.
+ */
+async function callAnthropicSDK(params) {
     const { messages, system, tools, model = DEFAULT_MODEL, maxTokens = DEFAULT_MAX_TOKENS, signal, onText, } = params;
     let source = getSource();
     // Pass system blocks as array to preserve cache_control markers for prompt caching

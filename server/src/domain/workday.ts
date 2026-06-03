@@ -39,10 +39,22 @@ export interface WorkdayResult {
 export function buildApplyUrl(url: string): string | null {
   try {
     const u = new URL(url);
-    // /details/UUID/job/NNN → /job/NNN/apply
-    const m = u.pathname.match(/\/details\/[^/]+\/job\/([^/]+)/);
-    if (m) {
-      u.pathname = `/job/${m[1]}/apply`;
+    const p = u.pathname;
+
+    // Form 1: /en-US/<tenant>/details/<slug>
+    // → /en-US/<tenant>/job/<location?>/<slug>/apply
+    // We can't know the location segment, so go directly to /apply suffix
+    const detailsSimple = p.match(/^(\/[^/]+\/[^/]+)\/details\/(.+)$/);
+    if (detailsSimple) {
+      u.pathname = `${detailsSimple[1]}/job/${detailsSimple[2]}/apply`;
+      u.search = "";
+      return u.toString();
+    }
+
+    // Form 2: /details/UUID/job/NNN → /job/NNN/apply (older Workday URLs)
+    const detailsLegacy = p.match(/\/details\/[^/]+\/job\/([^/]+)/);
+    if (detailsLegacy) {
+      u.pathname = `/job/${detailsLegacy[1]}/apply`;
       u.search = "";
       return u.toString();
     }

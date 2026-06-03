@@ -9,6 +9,7 @@
  * prompt construction and response parsing unit-testable.
  */
 import { jsonrepair } from "jsonrepair";
+import { z } from "zod";
 import { RecipeStore } from "../browser-agent/recipes/store.js";
 // ---------------------------------------------------------------------------
 // System prompt (the "developer brain" framing)
@@ -254,13 +255,40 @@ function toRecipeActions(raw) {
     }
     return out;
 }
+// ---------------------------------------------------------------------------
+// Zod schema for discovery LLM output (Improvement 5: structured output)
+// Ported from stagehand packages/core/lib/v3/agent/tools/extract.ts pattern.
+// Throws on schema violation rather than silently accepting malformed output.
+// ---------------------------------------------------------------------------
+export const RecipeOutputSchema = z.object({
+    confidence: z.number().min(0).max(1).default(0.5),
+    actions: z.array(z.object({
+        type: z.enum([
+            "StartApplication", "FillField", "SelectOption", "SelectOptionPath",
+            "SearchPromptAndSelect", "UploadFile", "ClickPrimaryAction", "DismissOverlay", "SubmitStep",
+        ]),
+        fieldIntent: z.string().optional(),
+        value: z.string().optional(),
+        searchText: z.string().optional(),
+        optionPath: z.array(z.string()).optional(),
+        filePath: z.string().optional(),
+        optional: z.boolean().default(false),
+    })).min(1, "at least one action required"),
+    classification: z.string().optional(),
+    stepTitle: z.string().optional(),
+    fieldIntents: z.array(z.any()).optional(),
+    verificationRules: z.array(z.string()).optional(),
+    blockerRules: z.array(z.string()).optional(),
+    notes: z.string().optional(),
+});
 /**
  * Parse a discovery LLM response into a DiscoveryOutput with a concrete Recipe.
  * Throws if no usable actions can be parsed.
  */
 export function parseDiscoveryResponse(text, ctx) {
-    const obj = extractJson(text);
-    const actions = toRecipeActions(obj.actions ?? []);
+    // extractJson repairs JSON; RecipeOutputSchema.parse throws on invalid shape
+    const obj = RecipeOutputSchema.parse(extractJson(text));
+    const actions = toRecipeActions(obj.actions);
     if (actions.length === 0) {
         throw new Error("Discovery response contained no valid recipe actions");
     }
@@ -276,11 +304,11 @@ export function parseDiscoveryResponse(text, ctx) {
     };
     return {
         recipe,
-        fieldIntents: Array.isArray(obj.fieldIntents) ? obj.fieldIntents : undefined,
-        verificationRules: Array.isArray(obj.verificationRules) ? obj.verificationRules : undefined,
-        blockerRules: Array.isArray(obj.blockerRules) ? obj.blockerRules : undefined,
-        confidence: typeof obj.confidence === "number" ? obj.confidence : 0.5,
-        notes: typeof obj.notes === "string" ? obj.notes : undefined,
+        fieldIntents: obj.fieldIntents,
+        verificationRules: obj.verificationRules,
+        blockerRules: obj.blockerRules,
+        confidence: obj.confidence,
+        notes: obj.notes,
     };
 }
 /**

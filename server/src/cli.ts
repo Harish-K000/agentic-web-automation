@@ -44,6 +44,7 @@ const allowFinalSubmit = flag("--allow-final-submit");
 const noCache = flag("--no-cache");
 const maxSteps = arg("--max-steps") ? parseInt(arg("--max-steps")!, 10) : 60;
 const debugPort = arg("--debug-port") ? parseInt(arg("--debug-port")!, 10) : 9222;
+const model = arg("--model") ?? "claude-haiku-4-5-20251001";
 const verbose = flag("--verbose") || flag("-v");
 
 if (!task) {
@@ -117,6 +118,7 @@ async function main(): Promise<void> {
       noCacheWrite: noCache,
       maxSteps,
       cacheDir,
+      model,
       emailVerifier,
       onStep: verbose ? onStep : undefined,
     });

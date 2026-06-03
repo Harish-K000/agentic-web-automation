@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+server/node_modules/
 .pnp
 .pnp.js
 
@@ -7,6 +8,7 @@ node_modules/
 .env
 .env.local
 .env.*.local
+models.properties
 src/background/modules/local-secrets.js
 *.pem
 service-account*.json
@@ -28,8 +30,15 @@ Thumbs.db
 *.log
 npm-debug.log*
 
-# Build artifacts for server (TypeScript output) — optional, uncomment to exclude:
-# server/dist/
+# Build artifacts
+dist/
+server/dist/
+
+# Local runner state
+runs/
+server/runs/
+.local-agent/
+server/.local-agent/
 
 # Relay / session state
 .hanzi-browse/

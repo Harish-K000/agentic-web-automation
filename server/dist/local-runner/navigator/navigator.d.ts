@@ -59,6 +59,29 @@ export interface NavigatorDeps {
         answer: string;
     }>;
     /**
+     * LLM fill-fallback (optional). When the deterministic Actor (recipe /
+     * discover / orchestrator) returns a NON-safety blocker on an ATS form page,
+     * the navigator hands the live page to the reference-style agent loop so it
+     * can read the DOM and complete the page itself (fill fields + Save/Continue),
+     * stopping before final Submit. This is the primary "un-stick" mechanism.
+     */
+    fillForm?: (context: string) => Promise<{
+        status: "complete" | "error" | "max_steps";
+        answer: string;
+    }>;
+    /**
+     * LLM auth-step (optional). When the deterministic handleSignIn fails (e.g.
+     * Workday's multi-step email→password or email→create-account flows), the
+     * navigator falls back to this LLM-driven handler that reads the page and
+     * drives the FULL auth flow (email entry → password / create account → STOP
+     * when past the login gate). This is tried BEFORE handleSignUp so the LLM
+     * can decide whether to sign in or create an account.
+     */
+    handleAuth?: (context: string) => Promise<{
+        status: "complete" | "error" | "max_steps";
+        answer: string;
+    }>;
+    /**
      * Deterministically start the application from an ATS landing/listing page
      * (e.g. Workday: navigate to /apply + click "Apply Manually"). Called before
      * discover when an ats-form page has no form fields yet, so the listing→form
@@ -72,5 +95,11 @@ export interface NavigatorDeps {
     maxMoves?: number;
     /** Consecutive `unknown` moves before giving up (default 5). */
     maxConsecutiveUnknown?: number;
+    /** Model name for BrowserAgent think() calls (step-brain / unknown pages). */
+    model?: string;
+    /** When true, use the ReAct BrowserAgent loop; false = legacy switch (default true). */
+    useAgentLoop?: boolean;
+    /** Live Playwright page — required for stabilizationWait + robustClick in agent loop. */
+    page?: import("playwright-core").Page;
 }
 export declare function runNavigator(deps: NavigatorDeps): Promise<NavigatorResult>;

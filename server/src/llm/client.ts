@@ -23,6 +23,8 @@ import {
 import { callVertexLLM, isVertexConfigured, VERTEX_CAPABILITIES } from "./vertex.js";
 import { callDeepSeekLLM, isDeepSeekConfigured, DEEPSEEK_CAPABILITIES } from "./deepseek.js";
 import { callBedrockLLM, isBedrockConfigured, BEDROCK_CAPABILITIES } from "./bedrock.js";
+import { callOllamaLLM, OLLAMA_CAPABILITIES } from "./ollama.js";
+import { getModelConfig } from "./config.js";
 import type { Capabilities } from "./capabilities.js";
 
 // Phase 7.6 — Anthropic transport capabilities. The Anthropic SDK call below
@@ -184,12 +186,18 @@ const PROVIDER_REGISTRY: RegistryEntry[] = [
   { isConfigured: isBedrockConfigured,  call: callBedrockLLM,  capabilities: BEDROCK_CAPABILITIES },
 ];
 
+/**
+ * Active provider table — exactly two, chosen explicitly by models.properties.
+ * (The Vertex/DeepSeek/Anthropic code below is retained but no longer selected.)
+ */
+const ACTIVE_PROVIDERS = {
+  bedrock: { call: callBedrockLLM, capabilities: BEDROCK_CAPABILITIES },
+  ollama: { call: callOllamaLLM, capabilities: OLLAMA_CAPABILITIES },
+} as const;
+
 /** Return the capabilities of the provider that callLLM() will dispatch to. */
 export function getActiveCapabilities(): Capabilities {
-  for (const p of PROVIDER_REGISTRY) {
-    if (p.isConfigured()) return p.capabilities;
-  }
-  return ANTHROPIC_CAPABILITIES;
+  return ACTIVE_PROVIDERS[getModelConfig().provider].capabilities;
 }
 
 /** Convenience: the name of the active provider. */
@@ -198,11 +206,15 @@ export function getActiveProviderName(): string {
 }
 
 export async function callLLM(params: CallLLMParams): Promise<LLMResponse> {
-  // Phase 7.6 — dispatch via the provider registry. First configured wins.
-  for (const p of PROVIDER_REGISTRY) {
-    if (p.isConfigured()) return p.call(params);
-  }
+  // Explicit provider selection from models.properties (bedrock | ollama).
+  return ACTIVE_PROVIDERS[getModelConfig().provider].call(params);
+}
 
+/**
+ * Legacy direct-Anthropic SDK path. No longer reachable via callLLM (provider
+ * selection is now config-driven), kept for reference / potential reuse.
+ */
+async function callAnthropicSDK(params: CallLLMParams): Promise<LLMResponse> {
   const {
     messages,
     system,

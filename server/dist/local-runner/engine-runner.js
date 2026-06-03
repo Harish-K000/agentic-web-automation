@@ -17,7 +17,7 @@
 import { CdpSession, createOrAttachTarget, preflightChrome, createNewTab, pickPageTarget } from "./cdp.js";
 import { LocalBrowser } from "./browser.js";
 import { PlaywrightBrowser } from "./playwright-browser.js";
-import { buildPlaywrightSnapshot } from "./playwright-snapshot.js";
+import { buildCompositeSnapshot, XPathCache } from "../browser-agent/perception/dom/composite-snapshot.js";
 import { createPlaywrightWidgetResolver } from "./widget-resolver.js";
 import { WidgetSchemaStore } from "./widget-schema-store.js";
 import { NegativeMemory } from "./negative-memory.js";
@@ -56,8 +56,9 @@ export async function createEngine(engine, opts) {
                 await pw.executeTool("navigate", { url: opts.url });
             }
         }
-        // Playwright-native snapshot (role-locators + ARIA instead of JS extraction).
-        const snapshotFn = (rootSel) => buildPlaywrightSnapshot(pw.getPage(), rootSel);
+        // Composite snapshot: stagehand shadow piercer + browser-use CDP tree + crawl4ai density pruner.
+        const xpathCache = new XPathCache();
+        const snapshotFn = (rootSel) => buildCompositeSnapshot(pw.getPage(), xpathCache, rootSel);
         // Click+Catch+Learn widget resolver — bound to the live page and schema store.
         // NegativeMemory is per-run (fresh per engine); SelectionLog appends to the
         // shared .local-agent/selection-log.jsonl for candidate-ranking observability.

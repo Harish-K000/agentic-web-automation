@@ -1,5 +1,0 @@
-{"ts":"2026-06-01T16:42:21.209Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
-{"ts":"2026-06-01T16:42:21.209Z","type":"mode_event","phase":"auto:check_recipe"}
-{"ts":"2026-06-01T16:42:21.225Z","type":"mode_event","phase":"auto:discover"}
-{"ts":"2026-06-01T16:42:21.578Z","type":"mode_event","phase":"auto:discover_failed","detail":{"blocker":"DISCOVERY_FAILED"}}
-{"ts":"2026-06-01T16:42:21.583Z","kind":"issue","type":"discovery_brain_error","message":"Bedrock bearer call failed: HTTP 403 Forbidden {\"Message\":\"Authentication failed: Please make sure your API Key is valid.\"}"}

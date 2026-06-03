@@ -1,6 +1,0 @@
-{"ts":"2026-06-01T05:35:25.317Z","type":"mode_event","phase":"router:start","detail":{"mode":"auto"}}
-{"ts":"2026-06-01T05:35:25.317Z","type":"mode_event","phase":"auto:check_recipe"}
-{"ts":"2026-06-01T05:35:25.937Z","type":"mode_event","phase":"auto:discover"}
-{"ts":"2026-06-01T05:35:30.990Z","type":"recipe_action","step":1,"action":"UploadFile","fieldIntent":"resume"}
-{"ts":"2026-06-01T05:35:31.782Z","type":"recipe_action","step":2,"action":"ClickPrimaryAction","fieldIntent":"proceedToNextStage"}
-{"ts":"2026-06-01T05:35:35.215Z","type":"mode_event","phase":"auto:discover_complete","detail":{"recipeId":"workday:application:2b621"}}

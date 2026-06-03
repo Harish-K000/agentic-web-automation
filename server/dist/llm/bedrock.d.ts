@@ -22,12 +22,14 @@
  *   AWS_BEARER_TOKEN_BEDROCK="..." AWS_REGION="us-east-1" node dist/cli.js
  *   AWS_ACCESS_KEY_ID="AKIA..." AWS_SECRET_ACCESS_KEY="..." AWS_SESSION_TOKEN="..." npm run dev
  */
-import type { CallLLMParams, LLMResponse } from "./client.js";
+import type { CallLLMParams, LLMResponse, Message } from "./client.js";
 import type { Capabilities } from "./capabilities.js";
 /**
- * Bedrock capability flags — Claude 3.5 Sonnet
+ * Bedrock capability flags — Claude (vision-capable via Converse image blocks).
  */
 export declare const BEDROCK_CAPABILITIES: Capabilities;
+/** How image bytes are encoded for a given transport. */
+export type ImageMode = "base64" | "bytes";
 export type BedrockAuthMode = "bearer" | "iam" | "none";
 /**
  * Determine which Bedrock auth mode is configured.
@@ -48,6 +50,7 @@ export declare function buildIamCredentials(): {
     secretAccessKey: string;
     sessionToken?: string;
 };
+export declare function convertMessages(messages: Message[], imageMode?: ImageMode): any[];
 /** Parse a Bedrock Converse API response body → internal LLMResponse. */
 export declare function parseConverseResponse(data: any, model: string, onText?: (chunk: string) => void): LLMResponse;
 type FetchLike = (url: string, init: any) => Promise<{

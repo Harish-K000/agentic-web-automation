@@ -1,16 +1,19 @@
 #!/usr/bin/env node
 /**
- * LLM Browser CLI
- *
- * Command-line interface for browser automation.
- * Sends tasks to the Chrome extension via WebSocket relay.
+ * cli.ts — the SINGLE entry point for the agentic job-application flow.
  *
  * Usage:
- *   hanzi-browser start "task" --url https://example.com
- *   hanzi-browser status [session_id]
- *   hanzi-browser message <session_id> "message"
- *   hanzi-browser logs <session_id> [--follow]
- *   hanzi-browser stop <session_id> [--remove]
- *   hanzi-browser screenshot <session_id>
+ *   node dist/cli.js \
+ *     --task "Apply to <role>" \
+ *     --url  "https://company.wd5.myworkdayjobs.com/en-US/jobs/job/..." \
+ *     [--profile ./profile/profile.json] \
+ *     [--allow-final-submit] \
+ *     [--no-cache] \
+ *     [--max-steps 60] \
+ *     [--debug-port 9222] \
+ *     [--verbose]
+ *
+ * Requires Chrome running with:
+ *   chrome --remote-debugging-port=9222 --user-data-dir=<dir>
  */
 export {};

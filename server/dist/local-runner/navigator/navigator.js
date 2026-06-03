@@ -11,6 +11,8 @@
  * Safety blockers from the Actor bubble up unchanged.
  */
 import { isSafetyBlocker } from "../recipe-types.js";
+import { isAuthGate } from "../../browser-agent/orchestrator.js";
+import { BrowserAgent } from "../agent-loop/browser-agent.js";
 function ev(phase, detail) {
     return { ts: new Date().toISOString(), phase, detail };
 }
@@ -27,10 +29,59 @@ function outcomeToResult(outcome, movesUsed, visitedUrls) {
 }
 export async function runNavigator(deps) {
     const maxMoves = deps.maxMoves ?? 25;
-    const maxUnknown = deps.maxConsecutiveUnknown ?? 5;
     const visitedUrls = [];
+    // ── ReAct BrowserAgent path (default) ──────────────────────────────────────
+    if (deps.useAgentLoop !== false && deps.model) {
+        deps.emit(ev("autopilot:start", { task: deps.task, maxMoves, mode: "agent-loop" }));
+        const agent = new BrowserAgent({
+            task: deps.task,
+            profile: deps.profile,
+            model: deps.model,
+            snapshot: deps.snapshot,
+            classify: deps.classify,
+            loadTrustedRecipe: deps.loadTrustedRecipe,
+            runRecipe: deps.runRecipe,
+            runActorForForm: deps.runActorForForm,
+            discover: deps.discover,
+            handleSignIn: deps.handleSignIn
+                ? (layer) => (deps.handleSignIn(layer))
+                : undefined,
+            handleSignUp: deps.handleSignUp
+                ? (layer) => (deps.handleSignUp(layer))
+                : undefined,
+            handleAuth: deps.handleAuth
+                ? (ctx) => deps.handleAuth(ctx).then((r) => ({ ok: r.status === "complete", done: r.status === "complete", blocker: undefined }))
+                : undefined,
+            handleCaptcha: deps.handleCaptcha
+                ? () => deps.handleCaptcha({})
+                : undefined,
+            fillForm: deps.fillForm
+                ? (ctx) => deps.fillForm(ctx).then((r) => ({ ok: r.status === "complete", done: r.status === "complete", blocker: undefined }))
+                : undefined,
+            navigate: async (url) => { if (deps.page)
+                await deps.page.goto(url);
+            else
+                await deps.snapshot(); },
+            wait: (ms) => sleep(ms),
+            page: deps.page ?? {}, // safe cast — page is required when useAgentLoop=true
+            signal: deps.signal,
+            onEvent: (e) => { deps.emit(ev("agent_loop:event", e)); deps.onPayload?.(e); },
+            maxSteps: maxMoves,
+        });
+        const result = await agent.run();
+        const agentState = agent.currentState;
+        deps.emit(ev("autopilot:complete", { ok: result.ok, done: result.done, steps: result.steps }));
+        if (result.done)
+            return { status: "complete", movesUsed: agentState.stepCount, visitedUrls };
+        if (!result.ok)
+            return { status: "blocked", blocker: result.blocker, movesUsed: agentState.stepCount, visitedUrls };
+        return { status: "max_moves", movesUsed: agentState.stepCount, visitedUrls };
+    }
+    // ── Legacy switch path (fallback when model not set or useAgentLoop=false) ──
+    const maxUnknown = deps.maxConsecutiveUnknown ?? 5;
     const repeatCounter = new Map();
     const startedApplication = new Set(); // fingerprints we've already tried to "start" on
+    const rescued = new Set(); // keys we've already handed to the LLM step-brain once
     let consecutiveUnknown = 0;
     let moves = 0;
     deps.emit(ev("autopilot:start", { task: deps.task, maxMoves }));
@@ -54,6 +105,19 @@ export async function runNavigator(deps) {
         const seen = (repeatCounter.get(key) ?? 0) + 1;
         repeatCounter.set(key, seen);
         if (seen >= 3) {
+            // Before declaring a dead-end, hand the page to the LLM step-brain ONCE
+            // per key. The deterministic delegates couldn't make progress; let the
+            // reference-style agent loop read the DOM and try a single move.
+            if (!rescued.has(key)) {
+                rescued.add(key);
+                deps.emit(ev("autopilot:stuck_rescue", { key, seen }));
+                const sb = await deps.takeStep(`Current URL: ${before.url}\nTitle: ${before.title}\nThe automated planner made no progress after ${seen} attempts on a "${cls.type}" page. Take the single next step toward completing the job application.`);
+                deps.emit(ev("autopilot:step_brain", { status: sb.status, from: "stuck_rescue" }));
+                if (sb.status === "error") {
+                    return { status: "error", blocker: { errorCode: "NAVIGATOR_STUCK", message: sb.answer, field: before.url }, movesUsed: moves, visitedUrls };
+                }
+                continue; // re-snapshot + re-classify
+            }
             deps.emit(ev("autopilot:stuck", { key, seen }));
             return { status: "blocked", blocker: { errorCode: "NAVIGATOR_STUCK", message: `No progress after ${seen} attempts on ${cls.type}`, field: before.url }, movesUsed: moves, visitedUrls };
         }
@@ -71,6 +135,16 @@ export async function runNavigator(deps) {
                 // application click ONCE per page, otherwise let the step-brain (LLM +
                 // live tools) advance the gateway.
                 if (!onForm) {
+                    // If the page is actually an auth gate (sign-in / create-account) that
+                    // the classifier missed (common on Workday /apply URLs), route to the
+                    // LLM auth handler before trying anything else.
+                    if (deps.handleAuth && isAuthGate(before) && !rescued.has(`auth@${before.fingerprint}`)) {
+                        rescued.add(`auth@${before.fingerprint}`);
+                        deps.emit(ev("autopilot:auth_llm", { url: before.url, source: "ats_gateway" }));
+                        const ar = await deps.handleAuth(`URL: ${before.url}\nTitle: ${before.title}\nThis page is an auth gate embedded in a Workday apply flow. Complete the full sign-in or account-creation flow so the application form becomes visible.`);
+                        deps.emit(ev("autopilot:auth_llm_done", { status: ar.status }));
+                        break; // re-snapshot regardless of outcome
+                    }
                     if (deps.startApplication && !startedApplication.has(before.fingerprint)) {
                         startedApplication.add(before.fingerprint);
                         const started = await deps.startApplication(before);
@@ -97,11 +171,36 @@ export async function runNavigator(deps) {
                 return outcomeToResult(res, moves, visitedUrls); // bubble up blockers (incl. safety/final-submit)
             }
             case "login": {
+                // If an LLM auth handler is wired, prefer it over the deterministic handlers —
+                // it handles multi-step flows (Workday email→password or email→create-account)
+                // more reliably. The deterministic handleSignIn is the fallback for simpler flows.
+                if (deps.handleAuth && !rescued.has(`auth@${before.fingerprint}`)) {
+                    rescued.add(`auth@${before.fingerprint}`);
+                    deps.emit(ev("autopilot:auth_llm", { url: before.url }));
+                    const ar = await deps.handleAuth(`URL: ${before.url}\nTitle: ${before.title}\nThis is a sign-in or create-account gate for a job application. Complete the full auth flow.`);
+                    deps.emit(ev("autopilot:auth_llm_done", { status: ar.status }));
+                    if (ar.status === "complete")
+                        break; // re-snapshot + re-classify
+                    // LLM auth didn't complete — fall through to deterministic handler below.
+                }
                 const res = await runHandler("login", deps.handleSignIn, before, deps);
                 if (res.done)
                     return { status: "complete", movesUsed: moves, visitedUrls };
-                if (!res.ok)
+                if (!res.ok) {
+                    // Sign-in failed because the account may not exist — try creating one.
+                    if (res.blocker?.errorCode === "AUTH_REQUIRED" &&
+                        res.blocker.message.includes("account may not exist") &&
+                        deps.handleSignUp) {
+                        deps.emit(ev("autopilot:login_to_signup", { reason: res.blocker.message }));
+                        const su = await runHandler("signup", deps.handleSignUp, before, deps);
+                        if (su.done)
+                            return { status: "complete", movesUsed: moves, visitedUrls };
+                        if (!su.ok)
+                            return { status: "blocked", blocker: su.blocker, movesUsed: moves, visitedUrls };
+                        break;
+                    }
                     return { status: "blocked", blocker: res.blocker, movesUsed: moves, visitedUrls };
+                }
                 break; // re-loop: re-snapshot + re-classify
             }
             case "signup": {
@@ -126,8 +225,20 @@ export async function runNavigator(deps) {
                 }
                 const res = await deps.followAggregator(before);
                 deps.emit(ev("autopilot:aggregator", { ok: res.ok, navigatedTo: res.navigatedTo }));
-                if (!res.ok)
+                if (!res.ok) {
+                    // Deterministic apply-link extraction failed — let the LLM step-brain
+                    // find and follow the apply link itself, once per page.
+                    if (!rescued.has(key)) {
+                        rescued.add(key);
+                        deps.emit(ev("autopilot:aggregator_rescue", { key }));
+                        const sb = await deps.takeStep(`Current URL: ${before.url}\nTitle: ${before.title}\nThis is a job aggregator / listing page. The automated link extractor found no applyable job link (${res.blocker?.message ?? "no link"}). Find the job that matches the task and click through to its application page.`);
+                        deps.emit(ev("autopilot:step_brain", { status: sb.status, from: "aggregator_rescue" }));
+                        if (sb.status === "error")
+                            return { status: "error", blocker: { errorCode: "NAVIGATOR_STUCK", message: sb.answer, field: before.url }, movesUsed: moves, visitedUrls };
+                        break; // re-snapshot + re-classify the page we landed on
+                    }
                     return { status: "blocked", blocker: res.blocker, movesUsed: moves, visitedUrls };
+                }
                 break;
             }
             case "unknown":
@@ -151,9 +262,32 @@ export async function runNavigator(deps) {
 }
 /**
  * ATS form Actor: trusted recipe → discover (handles listing→form nav) →
- * deterministic orchestrator, in that order.
+ * deterministic orchestrator, in that order. When the whole deterministic chain
+ * ends on a NON-safety blocker, hand the live page to the LLM fill-fallback
+ * (deps.fillForm) before bubbling the blocker up — this is what stops the
+ * "deterministic finder missed → block, never ask the LLM" stalls.
  */
-async function handleAtsForm(deps, _layer) {
+async function handleAtsForm(deps, layer) {
+    const outcome = await runActorChain(deps, layer);
+    if (deps.fillForm &&
+        outcome.status === "blocked" &&
+        !isSafetyBlocker(outcome.blocker)) {
+        const why = outcome.blocker?.message ?? outcome.blocker?.errorCode ?? "no progress";
+        const context = `URL: ${layer.url}\nTitle: ${layer.title}\n` +
+            `The deterministic runtime could not finish this application page: ${why}\n` +
+            `Read the page and complete this step (fill required fields, click Save/Continue). Stop before final Submit.`;
+        deps.emit(ev("autopilot:fill_fallback", { from: outcome.blocker?.errorCode }));
+        const fb = await deps.fillForm(context);
+        deps.emit(ev("autopilot:fill_fallback_done", { status: fb.status }));
+        if (fb.status === "complete") {
+            return { status: "complete", answer: fb.answer || "Completed via LLM fill-fallback", steps: 0 };
+        }
+        // LLM fallback also couldn't finish — bubble the original deterministic blocker.
+    }
+    return outcome;
+}
+/** The deterministic chain: trusted recipe → discover → orchestrator. */
+async function runActorChain(deps, _layer) {
     const recipe = await deps.loadTrustedRecipe();
     if (recipe) {
         const rr = await deps.runRecipe(recipe);

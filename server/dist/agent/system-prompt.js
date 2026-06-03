@@ -55,6 +55,7 @@ There are NO low-level tools (no read_page, computer, form_input, select_option,
 - USER_INPUT_REQUIRED → a required field has no profile value; supply it.
 - AUTH_REQUIRED → the site needs sign-in/account credentials; supply them if available.
 - FINAL_SUBMIT_CONFIRMATION_REQUIRED → confirm you want to submit.
+- DETERMINISTIC_MISS → the deterministic runtime could not locate a button/field/input it expected; read the page and complete the step yourself.
 - OVERLAY_BLOCKING / VIRTUAL_OPTION_NOT_FOUND / VALUE_NOT_COMMITTED / REMOTE_SEARCH_NO_RESULTS / LOOP_GUARD_STOPPED → the runtime could not proceed automatically; give alternative guidance or stop.
 </blocker_codes>`,
         },

@@ -102,7 +102,7 @@ export async function executeRecipe(recipe, ctx) {
                 if (!nav.ok) {
                     const failObj = {
                         fieldLabel: action.searchText,
-                        blocker: nav.blocker ?? { errorCode: "USER_INPUT_REQUIRED", message: `Navigation button "${action.searchText}" not found.` },
+                        blocker: nav.blocker ?? { errorCode: "DETERMINISTIC_MISS", message: `Navigation button "${action.searchText}" not found.` },
                         step, beforeSnapshot: before, afterSnapshot: before,
                     };
                     return failure(step, failObj, metrics());
@@ -284,13 +284,13 @@ export async function executeRecipe(recipe, ctx) {
                 fieldLabel: action.fieldIntent,
                 fieldIntent: action.fieldIntent,
                 blocker: {
-                    errorCode: "USER_INPUT_REQUIRED",
+                    errorCode: "DETERMINISTIC_MISS",
                     message: `Required recipe field "${action.fieldIntent}" is not present on the page.`,
                     field: action.fieldIntent,
                 },
                 step, beforeSnapshot: before,
             };
-            if (await trySom(failObj, `missing-field:${action.fieldIntent}:USER_INPUT_REQUIRED`)) {
+            if (await trySom(failObj, `missing-field:${action.fieldIntent}:DETERMINISTIC_MISS`)) {
                 await sleep(SETTLE_MS);
                 layer = await ctx.snapshot();
                 continue;
@@ -433,7 +433,7 @@ async function clickNavButton(searchText, layer, ctx) {
     if (btn) {
         const r = await ctx.executeTool("computer", { action: "left_click", ref: btn.ref });
         if (!r.success) {
-            return { ok: false, advanced: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: `Click failed for "${searchText}".` } };
+            return { ok: false, advanced: false, blocker: { errorCode: "DETERMINISTIC_MISS", message: `Click failed for "${searchText}".` } };
         }
         await sleep(1800);
         const after = await ctx.snapshot();
@@ -483,7 +483,7 @@ async function clickNavButton(searchText, layer, ctx) {
         const advanced = after.url !== layer.url || after.fingerprint !== layer.fingerprint;
         return { ok: true, advanced, advanceEvidence: advanced ? `navigated to ${applyUrl}` : "navigated but page unchanged" };
     }
-    return { ok: false, advanced: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: `Navigation button "${searchText}" not found on page.` } };
+    return { ok: false, advanced: false, blocker: { errorCode: "DETERMINISTIC_MISS", message: `Navigation button "${searchText}" not found on page.` } };
 }
 /**
  * Real primary-action click (Save and Continue / Next) + SNAPSHOT-BASED advance
@@ -601,7 +601,7 @@ async function defaultUploadFile(filePath, field, platform, ctx) {
         return workday.uploadFile(ctx.executeTool, filePath);
     }
     if (!field)
-        return { ok: false, blocker: { errorCode: "USER_INPUT_REQUIRED", message: "No file input field found." } };
+        return { ok: false, blocker: { errorCode: "DETERMINISTIC_MISS", message: "No file input field found." } };
     return generic.uploadFile(ctx.executeTool, field.ref, filePath);
 }
 /**

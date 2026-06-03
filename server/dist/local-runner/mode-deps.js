@@ -27,7 +27,7 @@ import { safetyPolicySummary } from "./safety-policy.js";
 import { executeRecipe as runRecipeActions, detectAdvance } from "./recipe-executor.js";
 import { runNavigator } from "./navigator/navigator.js";
 import { classifyPage } from "./navigator/page-classifier.js";
-import { takeNavStep } from "./navigator/step-brain.js";
+import { takeNavStep, runFillStep, runAuthStep } from "./navigator/step-brain.js";
 import { handleSignIn, handleSignUp } from "./navigator/auth-flow.js";
 import { captchaGate } from "./navigator/captcha-gate.js";
 import { PasswordStore } from "./navigator/password-store.js";
@@ -36,7 +36,7 @@ import { callLLM } from "../llm/client.js";
 import { join } from "path";
 import { isFilled } from "../browser-agent/orchestrator.js";
 import { startApplication as workdayStartApplication } from "../browser-agent/adapters/workday.js";
-import { generateSetOfMarks } from "./som-overlay.js";
+import { generateHighlightMarks } from "../browser-agent/perception/vision/element-highlighter.js";
 import { attemptSomRepair, SomGuard, createLlmSomBrain, createPlaywrightSomExecutor, providerSupportsVision, isSomTriggerBlocker, } from "./som-repair.js";
 import { verifyCriticalPoints } from "./critical-point-verifier.js";
 import { criticalPointForPayload, accumulateCriticalFacts, buildCriticalVerifyInput, initCriticalFacts, } from "./final-run-mapping.js";
@@ -146,7 +146,7 @@ export async function buildModeDeps(params) {
                 },
                 guard: somGuard,
                 visionSupported,
-                generateMarks: () => generateSetOfMarks(somPage, { withScreenshot: visionSupported }),
+                generateMarks: () => generateHighlightMarks(somPage, { withScreenshot: visionSupported }),
                 brain: somBrain,
                 executor: somExecutor,
                 verifyChanged: async () => {
@@ -396,9 +396,29 @@ export async function buildModeDeps(params) {
                 profile: params.profile,
                 onPayload: (e) => void params.workspace.appendPayload(e),
             }),
+            fillForm: (context) => runFillStep(context, {
+                executeTool: handle.executeTool,
+                model: routing.navigatorModel,
+                profile: params.profile,
+                onPayload: (e) => void params.workspace.appendPayload(e),
+            }),
+            handleAuth: (context) => {
+                const email = params.profile?.personal?.email ?? params.profile?.credentials?.email ?? params.profile?.email ?? "";
+                const password = params.profile?.credentials?.password ?? params.profile?.password ?? "";
+                return runAuthStep(context, {
+                    executeTool: handle.executeTool,
+                    model: routing.navigatorModel,
+                    profile: params.profile,
+                    onPayload: (e) => void params.workspace.appendPayload(e),
+                    email,
+                    password,
+                });
+            },
             emit: (event) => void params.workspace.appendEvent({ type: "mode_event", ...event }),
             onPayload: (e) => void params.workspace.appendPayload(e),
             maxMoves: params.maxSteps && params.maxSteps > 0 ? params.maxSteps : 25,
+            model: routing.navigatorModel,
+            page: handle.page,
         };
         return runNavigator(navDeps);
     };

@@ -1,166 +1,51 @@
-# Hanzi Browse
+# Job Auto Apply Local Runner
 
-Give your AI agent a real browser — with your existing logins, cookies, and sessions.
+Local browser automation for job application flows. The runner attaches to an existing Chrome session through the Chrome DevTools Protocol and drives ATS pages with deterministic recipes, Playwright/CDP tools, and optional LLM discovery/repair.
 
-**Two ways to use it:**
-- **Use locally** — MCP server for Claude Code, Cursor, Codex, and other AI coding agents
-- **Build with it** — REST API + TypeScript SDK for embedding browser automation in your product
-
-## Quick Start (MCP)
+## Setup
 
 ```bash
-npx hanzi-browse setup
+npm install
+npm run build
 ```
 
-This installs the Chrome extension and configures your AI agent. One command, done.
+Start Chrome with remote debugging enabled:
 
-**Prerequisites:** Chrome must be open with the [Hanzi extension](https://chromewebstore.google.com/detail/hanzi-browse/iklpkemlmbhemkiojndpbhoakgikpmcd) installed.
+```powershell
+chrome.exe --remote-debugging-port=9222 --user-data-dir="D:\Code\Git\job_apply\chrome-local-agent"
+```
 
-## Quick Start (API)
+Put applicant data in `profile/profile.json`. Resume and cover-letter paths should also be under `profile/`.
+
+## Run
 
 ```bash
-npm install @hanzi/browser-agent
+npm run local -- --task "Apply to this job using my profile" --url "https://example.com/job"
 ```
 
-```typescript
-import { HanziClient } from '@hanzi/browser-agent';
+Useful options:
 
-const client = new HanziClient({ apiKey: 'hic_live_...' });
+- `--mode auto|discover|recipe|repair|explore|orchestrator|autopilot`
+- `--engine cdp|playwright`
+- `--profile ./profile/profile.json`
+- `--recipes ./.local-agent/recipes`
+- `--runs-dir ./runs/local-agent`
+- `--debug-port 9222`
+- `--max-steps 80`
 
-// 1. Pair a browser — give the URL to your user
-const { pairingToken } = await client.createPairingToken();
-// User visits: https://api.hanzilla.co/pair/{pairingToken}
-
-// 2. Find their connected session
-const sessions = await client.listSessions();
-const browser = sessions.find(s => s.status === 'connected');
-
-// 3. Run a task (polls until complete)
-const result = await client.runTask({
-  browserSessionId: browser.id,
-  task: 'Go to example.com and read the page title',
-});
-console.log(result.answer);
-```
-
-Full API docs: [browse.hanzilla.co/docs.html](https://browse.hanzilla.co/docs.html)
-
-## MCP Tools
-
-### `browser_start`
-
-Start a browser task. **Blocks until complete or timeout**.
-
-```
-browser_start(
-  task: "Search for flights to Tokyo on Google Flights",
-  url: "https://flights.google.com",        // optional starting URL
-  context: "Departing March 15, economy"     // optional extra info
-)
-
-→ {
-  "session_id": "abc123",
-  "status": "complete",
-  "answer": "Found 3 flights: JAL $850, ANA $920, United $780",
-  "total_steps": 8,
-  "recent_steps": ["Opened Google Flights", "Set destination to Tokyo", ...]
-}
-```
-
-### `browser_message`
-
-Send follow-up instructions to an existing session.
-
-```
-browser_message(session_id: "abc123", message: "Book the cheapest one")
-```
-
-### `browser_status`
-
-Check known sessions and their latest status.
-
-```
-browser_status()                     // all active sessions
-browser_status(session_id: "abc123") // specific session
-```
-
-### `browser_stop`
-
-Stop a task.
-
-```
-browser_stop(session_id: "abc123")
-browser_stop(session_id: "abc123", remove: true)  // also close window
-```
-
-### `browser_screenshot`
-
-Capture the current browser state as an image.
-
-```
-browser_screenshot(session_id: "abc123")
-```
-
-## Examples
-
-**Logged-in workflows:**
-```
-browser_start("Go to Jira, find my open tickets, and summarize what needs attention")
-```
-
-**Multi-turn:**
-```
-s = browser_start("Go to LinkedIn and find AI Engineer jobs in Montreal")
-browser_message(s.session_id, "Click into the Cohere job and tell me the requirements")
-browser_message(s.session_id, "Apply to this job using my profile")
-```
-
-**Parallel execution:**
-```
-browser_start("Check flight prices to Tokyo")
-browser_start("Check hotel prices in Shibuya")
-// Both run simultaneously in separate windows
-```
-
-## Configuration
-
-| Environment Variable | Default | Description |
-|---|---|---|
-| `HANZI_BROWSE_MAX_SESSIONS` | `5` | Max concurrent browser tasks |
-| `HANZI_BROWSE_TIMEOUT_MS` | `300000` | Task timeout (ms) |
-| `WS_RELAY_PORT` | `7862` | WebSocket relay port |
-
-## Skills
-
-The server exposes MCP prompts that clients auto-discover:
-
-| Prompt | Description |
-|--------|-------------|
-| `linkedin-prospector` | Goal-driven LinkedIn outreach |
-| `e2e-tester` | Test your app in a real browser with screenshots |
-| `social-poster` | Post across LinkedIn, Twitter, Reddit from your browser |
-| `x-marketer` | Find X/Twitter conversations and draft voice-matched replies |
+## Test
 
 ```bash
-hanzi-browser skills                              # list available skills
-hanzi-browser skills install linkedin-prospector   # install SKILL.md to your project
+npm test
 ```
 
-## Architecture
+Some browser-gated tests skip automatically when no launchable local browser is available.
 
-```
-AI Agent (Claude Code, Cursor, etc.)
-    ↓ MCP Protocol (stdio)
-MCP Server (this package)
-    ↓ WebSocket
-Chrome Extension
-    ↓ Chrome DevTools Protocol
-User's Real Browser
-```
+## Kept Architecture
 
-> **Principle**: Hanzi is for real browser work in your signed-in Chrome.
-> Agents should prefer code, logs, APIs, and existing tools first. Use Hanzi when the job needs a real browser session.
+- `src/local-runner` - CLI, mode router, recipe execution, Playwright/CDP browser adapters, workspace logging.
+- `src/browser-agent` - deterministic form orchestrator, Workday/generic adapters, active-page perception, recipe store.
+- `src/llm` - LLM provider clients used by discovery, repair, and optional legacy mode.
+- `src/agent` - legacy LLM loop used only by `--legacy-llm-runner`.
 
-## License
-
-[Polyform Noncommercial 1.0.0](../LICENSE)
+All extension, MCP relay, managed API, dashboard, SDK, and marketing/demo files were intentionally removed from this cleanup scope.

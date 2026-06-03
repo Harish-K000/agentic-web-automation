@@ -41,6 +41,10 @@ export interface SnapshotElement {
   required: boolean;
   disabled: boolean;
   checked?: boolean;
+  /** aria-invalid / AX invalid state. */
+  invalid: boolean;
+  /** Center covered by an unrelated element, but NOT modal-blocked (still fillable). */
+  occluded?: boolean;
   /** data-automation-id (Workday and similar ATS). */
   automationId?: string;
   bounds: DOMRect | null;
@@ -121,6 +125,8 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
 
     const enriched = await enrichNode(cdp, backendNodeId);
     if (!enriched || !enriched.visible) continue;
+    // Genuinely unreachable: center covered by a modal/overlay. Drop it.
+    if (enriched.modalBlocked) continue;
 
     elements.push({
       id: backendNodeId,
@@ -132,6 +138,8 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
       required: hasProp(ax, "required"),
       disabled: hasProp(ax, "disabled"),
       checked: axChecked(ax),
+      invalid: axInvalid(ax),
+      occluded: enriched.occluded || undefined,
       automationId: enriched.automationId || undefined,
       bounds: enriched.bounds,
       frameId: frameOfBackend.get(backendNodeId) ?? frames[0] ?? "",
@@ -182,6 +190,10 @@ interface EnrichedNode {
   automationId: string;
   bounds: DOMRect | null;
   visible: boolean;
+  /** Center point covered by an unrelated element. */
+  occluded: boolean;
+  /** The covering element lives inside a modal/overlay context → unreachable. */
+  modalBlocked: boolean;
 }
 
 /**
@@ -210,6 +222,38 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
         const get = (a) => { try { return el.getAttribute ? (el.getAttribute(a) || '') : ''; } catch (e) { return ''; } };
         let value = '';
         try { value = ('value' in el && el.value != null) ? String(el.value) : ''; } catch (e) {}
+
+        // ── Occlusion: shadow-piercing elementFromPoint at the element's center ──
+        let occluded = false, modalBlocked = false;
+        try {
+          if (r && r.width > 0 && r.height > 0) {
+            const cx = r.left + r.width / 2;
+            const cy = r.top + r.height / 2;
+            let top = document.elementFromPoint(cx, cy);
+            while (top && top.shadowRoot) {
+              const deeper = top.shadowRoot.elementFromPoint(cx, cy);
+              if (!deeper || deeper === top) break;
+              top = deeper;
+            }
+            const related = top && (top === el || el.contains(top) || top.contains(el));
+            occluded = !!(top && !related);
+            if (occluded) {
+              let p = top;
+              while (p) {
+                let pos = '';
+                try { pos = getComputedStyle(p).position; } catch (e) {}
+                const z = parseInt((p.style && p.style.zIndex) || '0', 10) || 0;
+                const role = p.getAttribute ? p.getAttribute('role') : null;
+                const ariaModal = p.getAttribute ? p.getAttribute('aria-modal') : null;
+                if (role === 'dialog' || ariaModal === 'true' || (pos === 'fixed' && z >= 1)) {
+                  modalBlocked = true; break;
+                }
+                p = p.parentElement || (p.getRootNode && p.getRootNode().host) || null;
+              }
+            }
+          }
+        } catch (e) {}
+
         return {
           tag: el.tagName ? el.tagName.toLowerCase() : '',
           type: get('type'),
@@ -217,6 +261,8 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
           value: value,
           bounds: r ? { x: r.left, y: r.top, width: r.width, height: r.height } : null,
           visible: !!(r && r.width > 0 && r.height > 0),
+          occluded: occluded,
+          modalBlocked: modalBlocked,
         };
       }`,
     });
@@ -239,6 +285,17 @@ function axChecked(ax: AXNode): boolean | undefined {
   if (c === true || c === "true") return true;
   if (c === false || c === "false") return false;
   return undefined;
+}
+
+/**
+ * AX `invalid` is a token: true/"true"/"grammar"/"spelling" all mean invalid;
+ * false/"false"/absent mean valid.
+ */
+function axInvalid(ax: AXNode): boolean {
+  const v = ax.properties?.find((p) => p.name === "invalid")?.value?.value;
+  if (v === true) return true;
+  if (typeof v === "string") return v !== "" && v !== "false";
+  return false;
 }
 
 async function safeEval<T>(cdp: CdpLike, expression: string): Promise<T | undefined> {

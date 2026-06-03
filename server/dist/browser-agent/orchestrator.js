@@ -155,7 +155,7 @@ export async function runOrchestrator(params) {
                 await sleep(SETTLE_MS);
             }
             // Re-snapshot to check required count dropped
-            const after = await buildActiveSnapshot(executeTool);
+            const after = snapshotFn ? await snapshotFn() : await buildActiveSnapshot(executeTool);
             const verification = verifyRequiredDecreased(layer, after);
             onStep?.({ step, type: "verification", result: verification.evidence });
             if (!madeProgress && !verification.ok) {

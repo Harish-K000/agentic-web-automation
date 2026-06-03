@@ -23,27 +23,28 @@
  *   AWS_ACCESS_KEY_ID="AKIA..." AWS_SECRET_ACCESS_KEY="..." AWS_SESSION_TOKEN="..." npm run dev
  */
 
-import { BedrockRuntimeClient, InvokeModelCommand } from "@aws-sdk/client-bedrock-runtime";
+import { BedrockRuntimeClient, ConverseCommand } from "@aws-sdk/client-bedrock-runtime";
 import type {
   CallLLMParams,
   LLMResponse,
   ContentBlock,
   ContentBlockText,
   ContentBlockToolUse,
+  ContentBlockImage,
   Message,
   Tool,
 } from "./client.js";
 import type { Capabilities } from "./capabilities.js";
 
 /**
- * Bedrock capability flags — Claude 3.5 Sonnet
+ * Bedrock capability flags — Claude (vision-capable via Converse image blocks).
  */
 export const BEDROCK_CAPABILITIES: Capabilities = {
   name: "bedrock",
   toolCalling: true,
   streamingToolCalls: false,
   parallelToolCalls: true,
-  vision: "placeholder",
+  vision: "native",
   strictJsonSchema: true,
   promptCacheType: "none",
   computerUse: false,
@@ -51,9 +52,27 @@ export const BEDROCK_CAPABILITIES: Capabilities = {
   streamingText: false,
 };
 
+/** How image bytes are encoded for a given transport. */
+export type ImageMode = "base64" | "bytes";
+
+/** Map an Anthropic media type to a Bedrock Converse image format token. */
+function converseFormat(mediaType: string): "png" | "jpeg" | "gif" | "webp" {
+  if (mediaType === "image/jpeg") return "jpeg";
+  if (mediaType === "image/gif") return "gif";
+  if (mediaType === "image/webp") return "webp";
+  return "png";
+}
+
+/** Build a Converse image content block from an Anthropic image block. */
+function converseImage(img: ContentBlockImage, mode: ImageMode): any {
+  const format = converseFormat(img.source.media_type);
+  const bytes =
+    mode === "bytes" ? Uint8Array.from(Buffer.from(img.source.data, "base64")) : img.source.data;
+  return { image: { format, source: { bytes } } };
+}
+
 const DEFAULT_MODEL = "qwen.qwen3-coder-next";
 const DEFAULT_MAX_TOKENS = 8192;
-const IMAGE_PLACEHOLDER = "[screenshot omitted]";
 
 export type BedrockAuthMode = "bearer" | "iam" | "none";
 
@@ -107,11 +126,12 @@ function buildRequestBody(
   system: ContentBlockText[],
   messages: Message[],
   tools: Tool[],
-  maxTokens: number
+  maxTokens: number,
+  imageMode: ImageMode = "base64"
 ): Record<string, any> {
   const systemText = system.map((s) => s.text).join("\n\n");
 
-  const bedrockMessages = convertMessages(messages);
+  const bedrockMessages = convertMessages(messages, imageMode);
 
   const body: Record<string, any> = {
     messages: bedrockMessages,
@@ -135,7 +155,7 @@ function buildRequestBody(
   return body;
 }
 
-function convertMessages(messages: Message[]): any[] {
+export function convertMessages(messages: Message[], imageMode: ImageMode = "base64"): any[] {
   const out: any[] = [];
 
   for (const msg of messages) {
@@ -163,13 +183,14 @@ function convertMessages(messages: Message[]): any[] {
 
     // role === "user"
     const textChunks: string[] = [];
+    const imageBlocks: any[] = [];
     const toolResults: any[] = [];
 
     for (const block of msg.content) {
       if (block.type === "text") {
         textChunks.push((block as ContentBlockText).text);
       } else if (block.type === "image") {
-        textChunks.push(IMAGE_PLACEHOLDER);
+        imageBlocks.push(converseImage(block as ContentBlockImage, imageMode));
       } else if (block.type === "tool_result") {
         const tr = block as any;
         const parts: any[] = [];
@@ -178,7 +199,7 @@ function convertMessages(messages: Message[]): any[] {
         } else if (Array.isArray(tr.content)) {
           for (const c of tr.content) {
             if (c.type === "text") parts.push({ text: c.text || "(empty)" });
-            else if (c.type === "image") parts.push({ text: IMAGE_PLACEHOLDER });
+            else if (c.type === "image") parts.push(converseImage(c as ContentBlockImage, imageMode));
           }
         }
         if (parts.length === 0) parts.push({ text: "(no output)" });
@@ -187,6 +208,7 @@ function convertMessages(messages: Message[]): any[] {
     }
 
     if (textChunks.length > 0) content.push({ text: textChunks.join("\n") });
+    content.push(...imageBlocks);
     content.push(...toolResults);
     if (content.length > 0) out.push({ role: "user", content });
   }
@@ -341,23 +363,15 @@ export async function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse
     credentials: buildIamCredentials(),
   });
 
-  const body = buildRequestBody(system, messages, tools, maxTokens);
+  // SDK Converse expects raw bytes (Uint8Array) for images, not base64.
+  const body = buildRequestBody(system, messages, tools, maxTokens, "bytes");
 
-  const command = new InvokeModelCommand({
-    modelId: model,
-    contentType: "application/json",
-    accept: "application/json",
-    body: JSON.stringify(body),
-  });
+  // ConverseCommand works across all Bedrock models including Qwen
+  const command = new ConverseCommand({ modelId: model, ...body });
 
   try {
     const response = await client.send(command);
-    const data = JSON.parse(
-      typeof response.body === "string"
-        ? response.body
-        : new TextDecoder().decode(response.body)
-    ) as any;
-    return parseConverseResponse(data, model, onText);
+    return parseConverseResponse(response, model, onText);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : String(err);
     throw new Error(`Bedrock call failed: ${errMsg}`);
