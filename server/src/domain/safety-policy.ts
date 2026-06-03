@@ -19,7 +19,9 @@ export function classifyPrimaryAction(label: string | undefined): PrimaryActionK
   if (/submit application|submit your application|submit my application|^submit\b|finish and submit|complete application|send application|apply now and submit/.test(l)) {
     return "final_submit";
   }
-  if (/^(apply|finish|done)$/.test(l)) return "final_submit";
+  // NOTE: a bare "Apply" is the OPENING action on most ATSs (Lever/Greenhouse/
+  // Ashby) — it reveals the form, it does not submit. Do not gate it here.
+  if (/^(finish|done)$/.test(l)) return "final_submit";
   return "advance";
 }
 

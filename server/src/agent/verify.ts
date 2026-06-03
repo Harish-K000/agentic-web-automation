@@ -28,23 +28,60 @@ export async function verifyFill(
 
   const el = snap.elements.find((e) => e.id === elementId);
   if (el) {
-    const got = el.value?.toLowerCase() ?? "";
-    const want = expectedValue.toLowerCase();
-    if (got.includes(want) || (want.length > 3 && want.includes(got) && got.length > 3)) {
+    if (valuesMatch(el.value ?? "", expectedValue)) {
       return { ok: true, evidence: `Value "${expectedValue}" committed` };
     }
     return { ok: false, evidence: `Element ${elementId} value "${el.value}" ≠ "${expectedValue}"` };
   }
 
   // Element not found by id (DOM mutated) — accept if any visible element carries the value
-  const anyHasValue = snap.elements.some((e) => {
-    const v = (e.value ?? "").toLowerCase();
-    const w = expectedValue.toLowerCase();
-    return v.includes(w) && w.length > 3;
-  });
+  const anyHasValue = snap.elements.some((e) => valuesMatch(e.value ?? "", expectedValue));
   return anyHasValue
     ? { ok: true, evidence: `Value "${expectedValue}" found on page (element recycled)` }
     : { ok: false, evidence: `Value "${expectedValue}" not found on page after fill` };
+}
+
+/**
+ * Format-tolerant value comparison for fill verification. The field's displayed
+ * value often differs in format from the profile value we typed (dates, phones),
+ * so strict substring matching produces false negatives that trip the loop guard.
+ *
+ * Matches when ANY of:
+ *  1. one normalized string contains the other (plain text, partial fills);
+ *  2. their digit sequences contain one another (phones, IDs — handles country
+ *     codes and punctuation, e.g. "+1 555-123-4567" vs "5551234567");
+ *  3. they carry the same multiset of numeric components (reordered date formats,
+ *     e.g. "2024-05-15" vs "05/15/2024").
+ *
+ * Abbreviation mappings (e.g. "California" → "CA") are intentionally NOT handled:
+ * they are ambiguous ("CA" = California or Canada) and unsafe to guess generically.
+ */
+export function valuesMatch(rawGot: string, rawWant: string): boolean {
+  const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+  const got = norm(rawGot);
+  const want = norm(rawWant);
+  if (!want) return got === "";
+  if (!got) return false;
+
+  // 1. substring (the original behavior)
+  if (got.includes(want)) return true;
+  if (want.length > 3 && got.length > 3 && want.includes(got)) return true;
+
+  // 2. digit sequences (phones / numeric IDs)
+  const dg = got.replace(/\D/g, "");
+  const dw = want.replace(/\D/g, "");
+  if (dg.length >= 4 && dw.length >= 4 && (dg.includes(dw) || dw.includes(dg))) return true;
+
+  // 3. same set of numeric components, order-independent (date formats)
+  const tg = got.match(/\d+/g) ?? [];
+  const tw = want.match(/\d+/g) ?? [];
+  if (tg.length >= 2 && tg.length === tw.length) {
+    const sg = [...tg].sort().join(",");
+    const sw = [...tw].sort().join(",");
+    if (sg === sw) return true;
+  }
+
+  return false;
 }
 
 /**

@@ -34,7 +34,8 @@ Use the available tools to interact with the page, one action per response.
 1. Call resolve_profile_value(intent) to get the applicant's value for that field.
 2. Call fill(id, value) or select_option(id, value) with the element's numeric id.
 3. Continue until all required fields show non-empty values.
-4. When all required fields are filled, call done() to advance to the next page.
+4. To advance to the next section/page, click the page's advance control (the "Next", "Continue", or "Save and Continue" button). The loop then snapshots the new page and you keep filling.
+5. Call done() ONLY when the entire application is complete and nothing remains to do. done() ends the run and does NOT move between pages — never call it just to reach the next section.
 
 ## When to call stop
 - A sensitive field appears (SSN, payment, government ID, DOB, CAPTCHA): stop(reason, "SENSITIVE_DATA_REQUIRED")

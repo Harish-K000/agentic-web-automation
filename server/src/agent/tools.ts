@@ -98,8 +98,9 @@ export const AGENT_TOOLS: Tool[] = [
   {
     name: "done",
     description:
-      "Signal that the current page is fully filled and the advance button has been clicked. " +
-      "The loop takes a fresh snapshot to confirm.",
+      "Call this ONLY when the entire application is complete and there is nothing left to do — " +
+      "it ends the run. To move to the next page/section, click the advance button " +
+      "('Next' / 'Continue' / 'Save and Continue') instead; do not use done() for that.",
     input_schema: {
       type: "object",
       properties: {
