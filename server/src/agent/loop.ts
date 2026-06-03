@@ -352,9 +352,12 @@ async function dispatch(
       const beforeUrl = snap.url;
       const result = await clickElement(cdp, id, hints);
       if (result.ok) {
-        // Check if URL changed (navigation)
-        await sleep(400);
-        const navResult = await verifyNavigation(cdp, beforeUrl, 1500);
+        // Check if URL changed (navigation). Most clicks open modals / expand
+        // sections / toggle controls and never navigate, so cap the wait low:
+        // verifyNavigation returns the instant the URL changes, and only burns
+        // the full timeout on the (common) non-navigating case.
+        await sleep(250);
+        const navResult = await verifyNavigation(cdp, beforeUrl, 800);
         return { toolResultText: navResult.evidence, ok: true };
       }
       return { toolResultText: result.output, ok: false };

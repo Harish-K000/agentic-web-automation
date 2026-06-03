@@ -73,6 +73,11 @@ export async function fillField(
           // Fire events React and vanilla JS both listen to
           this.dispatchEvent(new Event('input', { bubbles: true }));
           this.dispatchEvent(new Event('change', { bubbles: true }));
+          // Blur so blur-gated validation runs and dependent fields reveal
+          // (Formik default, react-hook-form onBlur/onTouched). focusout bubbles
+          // for libraries that listen on the form root.
+          if (typeof this.blur === 'function') this.blur();
+          this.dispatchEvent(new Event('focusout', { bubbles: true }));
           return { ok: true, got: this.value };
         } catch(e) {
           return { ok: false, error: String(e) };
@@ -259,40 +264,30 @@ async function resolveNode(
 }
 
 async function selfHeal(cdp: CdpLike, hints: SelfHealHints): Promise<string | null> {
-  const role = (hints.role ?? "").replace(/['"\\]/g, "");
-  const label = (hints.label ?? "").slice(0, 80).replace(/['"\\\n]/g, "");
-  const tag = (hints.tag ?? "").toLowerCase().replace(/[^a-z0-9-]/g, "");
+  const role = (hints.role ?? "").toLowerCase().trim();
+  const label = (hints.label ?? "").toLowerCase().trim();
+  const tag = (hints.tag ?? "").toLowerCase().trim();
+  // Need at least one structural hint, else we'd match anything.
+  if (!role && !tag) return null;
 
-  const selParts: string[] = [];
-  if (role) selParts.push(`[role="${role}"]`);
-  if (tag) selParts.push(tag);
-  if (selParts.length === 0) return null;
+  // Re-capture the AX snapshot — it spans OPEN/CLOSED/NESTED shadow roots, so a
+  // re-rendered element inside a Web Component is still found, unlike a
+  // page-context querySelectorAll which stops at shadow boundaries.
+  const snap = await captureSnapshot(cdp).catch(() => null);
+  if (!snap) return null;
 
-  const expr = `(function() {
-    var role = ${JSON.stringify(role)};
-    var label = ${JSON.stringify(label.toLowerCase())};
-    var sel = ${JSON.stringify(selParts.join(","))};
-    var nodes = document.querySelectorAll(sel);
-    for (var i = 0; i < nodes.length; i++) {
-      var n = nodes[i];
-      var r = n.getBoundingClientRect();
-      if (!(r && r.width > 0 && r.height > 0)) continue;
-      var name = (n.getAttribute('aria-label') || n.textContent || '').toLowerCase().trim();
-      if (!label || name.includes(label)) return n;
-    }
-    return null;
-  })()`;
+  const match = snap.elements.find((e) => {
+    if (role && e.role.toLowerCase() !== role) return false;
+    if (tag && e.tag.toLowerCase() !== tag) return false;
+    if (label && !e.label.toLowerCase().includes(label)) return false;
+    return true;
+  });
+  if (!match) return null;
 
+  // Resolve the FRESH backendNodeId to an objectId for callFunctionOn.
   try {
-    const evalRes = await cdp.send<any>("Runtime.evaluate", {
-      expression: expr,
-      returnByValue: false,
-      awaitPromise: false,
-    });
-    const objectId = evalRes?.result?.objectId;
-    if (!objectId) return null;
-    // Get fresh backendNodeId (we don't need it here — objectId is enough for callFunctionOn)
-    return objectId;
+    const resolved = await cdp.send<any>("DOM.resolveNode", { backendNodeId: match.id });
+    return resolved?.object?.objectId ?? null;
   } catch {
     return null;
   }
