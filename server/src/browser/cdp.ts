@@ -189,22 +189,12 @@ export class CdpBrowser implements BrowserSession {
   }
 
   private async waitForLoad(timeoutMs = 15000): Promise<void> {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      const state = await this.evaluate<string>("document.readyState").catch(() => "");
-      if (state === "complete" || state === "interactive") return;
-      await sleep(150);
-    }
+    return waitForReadyState(this, timeoutMs);
   }
 
   async frames(): Promise<string[]> {
     const tree = await this.send<{ frameTree: FrameTree }>("Page.getFrameTree");
-    const ids: string[] = [];
-    (function walk(n: FrameTree) {
-      ids.push(n.frame.id);
-      for (const c of n.childFrames ?? []) walk(c);
-    })(tree.frameTree);
-    return ids;
+    return flattenFrameIds(tree.frameTree);
   }
 
   async url(): Promise<string> {
@@ -229,9 +219,40 @@ export interface BrowserSession extends CdpLike {
   close(): void;
 }
 
-interface FrameTree {
+export interface FrameTree {
   frame: { id: string };
   childFrames?: FrameTree[];
+}
+
+/** Flatten a Page.getFrameTree result to a depth-first list of frame IDs. */
+export function flattenFrameIds(tree: FrameTree): string[] {
+  const ids: string[] = [];
+  (function walk(n: FrameTree) {
+    ids.push(n.frame.id);
+    for (const c of n.childFrames ?? []) walk(c);
+  })(tree);
+  return ids;
+}
+
+/**
+ * Poll document.readyState until "interactive"/"complete" or timeout. Shared by
+ * CdpBrowser.navigate and the agent loop (which only holds a raw CdpLike). Note:
+ * this only waits for the document — SPA hydration needs a separate settle step
+ * (see waitForSpaSettle in the loop), so do NOT fold that into this helper.
+ */
+export async function waitForReadyState(cdp: CdpLike, timeoutMs = 15000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await cdp.send<any>("Runtime.evaluate", {
+        expression: "document.readyState",
+        returnByValue: true,
+      });
+      const state = res?.result?.value;
+      if (state === "complete" || state === "interactive") return;
+    } catch { /* ignore */ }
+    await sleep(150);
+  }
 }
 
 function sleep(ms: number): Promise<void> {

@@ -66,7 +66,7 @@ import type {
   LLMCallFn,
   StepEvent,
 } from "./types.js";
-import type { CdpLike } from "../browser/cdp.js";
+import { waitForReadyState, type CdpLike } from "../browser/cdp.js";
 
 const DEFAULT_MAX_STEPS = 60;
 
@@ -110,7 +110,7 @@ export async function runAgentLoop(
   if (url) {
     try {
       await cdp.send("Page.navigate", { url });
-      await waitForLoad(cdp);
+      await waitForReadyState(cdp);
       // Extra settle for SPAs (Workday React hydrates after readyState=complete)
       await waitForSpaSettle(cdp);
     } catch (e: any) {
@@ -371,7 +371,7 @@ async function dispatch(
       const navUrl = String(input.url ?? "");
       try {
         await cdp.send("Page.navigate", { url: navUrl });
-        await waitForLoad(cdp);
+        await waitForReadyState(cdp);
         return { toolResultText: `Navigated to ${navUrl}`, ok: true };
       } catch (e: any) {
         return { toolResultText: `Navigate failed: ${e?.message}`, ok: false };
@@ -555,21 +555,6 @@ function saveCache(cache: ActCache, key: string, url: string, actions: LoopActio
 
 function emit(onStep: StepEvent["type"] extends string ? ((e: StepEvent) => void) | undefined : never, evt: StepEvent): void {
   try { (onStep as any)?.(evt); } catch { /* non-fatal */ }
-}
-
-async function waitForLoad(cdp: CdpLike, timeoutMs = 15000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await cdp.send<any>("Runtime.evaluate", {
-        expression: "document.readyState",
-        returnByValue: true,
-      });
-      const state = res?.result?.value;
-      if (state === "complete" || state === "interactive") return;
-    } catch { /* ignore */ }
-    await sleep(150);
-  }
 }
 
 /**
