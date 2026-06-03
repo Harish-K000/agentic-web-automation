@@ -16,7 +16,7 @@
  * (_get_ax_tree_for_all_frames), Stagehand capture.ts (per-frame merge).
  */
 
-import type { CdpLike } from "../browser/cdp.js";
+import { flattenFrameIds, type CdpLike, type FrameTree } from "../browser/cdp.js";
 
 export interface DOMRect {
   x: number;
@@ -72,6 +72,9 @@ interface AXNode {
   properties?: Array<{ name: string; value?: { value?: unknown } }>;
 }
 
+/** Max concurrent enrichNode calls — balances latency against renderer load. */
+const ENRICH_CONCURRENCY = 8;
+
 const INTERACTIVE_ROLES = new Set([
   "button", "link", "checkbox", "radio", "combobox", "listbox", "menuitem",
   "menuitemcheckbox", "menuitemradio", "option", "searchbox", "slider",
@@ -112,9 +115,12 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
     }
   }
 
-  const elements: SnapshotElement[] = [];
+  // Collect interactive candidates (dedup by backendNodeId) first, then enrich
+  // with bounded concurrency. enrichNode is 3 CDP round-trips each, so serial
+  // enrichment dominates step latency on dense pages; capped parallelism keeps
+  // it fast without flooding the renderer (the occlusion check runs in-page).
+  const candidates: Array<{ ax: AXNode; backendNodeId: number; role: string }> = [];
   const seen = new Set<number>();
-
   for (const ax of axNodes) {
     if (ax.ignored) continue;
     const role = ax.role?.value ?? "";
@@ -122,8 +128,17 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
     const backendNodeId = ax.backendDOMNodeId;
     if (typeof backendNodeId !== "number" || seen.has(backendNodeId)) continue;
     seen.add(backendNodeId);
+    candidates.push({ ax, backendNodeId, role });
+  }
 
-    const enriched = await enrichNode(cdp, backendNodeId);
+  const enrichedList = await mapWithConcurrency(candidates, ENRICH_CONCURRENCY, (c) =>
+    enrichNode(cdp, c.backendNodeId),
+  );
+
+  const elements: SnapshotElement[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    const { ax, backendNodeId, role } = candidates[i]!;
+    const enriched = enrichedList[i];
     if (!enriched || !enriched.visible) continue;
     // Genuinely unreachable: center covered by a modal/overlay. Drop it.
     if (enriched.modalBlocked) continue;
@@ -134,7 +149,10 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
       label: (ax.name?.value as string) ?? "",
       tag: enriched.tag,
       inputType: enriched.type,
-      value: enriched.value || String(ax.value?.value ?? ""),
+      // Live DOM value wins when the element has a value prop (even ""), so a
+      // cleared field isn't masked by a stale async AX value. Only fall back to
+      // AX when there is no value prop at all (custom non-form widgets).
+      value: enriched.hasValueProp ? enriched.value : String(ax.value?.value ?? ""),
       required: hasProp(ax, "required"),
       disabled: hasProp(ax, "disabled"),
       checked: axChecked(ax),
@@ -164,20 +182,33 @@ export function fieldsOf(snapshot: Snapshot): SnapshotElement[] {
 // Internals
 // ---------------------------------------------------------------------------
 
-interface ProtocolFrameTree {
-  frame: { id: string };
-  childFrames?: ProtocolFrameTree[];
+/**
+ * Map `items` through `fn` with at most `limit` in-flight at once, preserving
+ * input order in the result. A fixed pool of workers pulls from a shared cursor.
+ */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  async function worker(): Promise<void> {
+    for (;;) {
+      const i = cursor++;
+      if (i >= items.length) return;
+      results[i] = await fn(items[i]!, i);
+    }
+  }
+  const pool = Array.from({ length: Math.min(limit, items.length) }, () => worker());
+  await Promise.all(pool);
+  return results;
 }
 
 async function listFrameIds(cdp: CdpLike): Promise<string[]> {
   try {
-    const tree = await cdp.send<{ frameTree: ProtocolFrameTree }>("Page.getFrameTree");
-    const ids: string[] = [];
-    (function walk(node: ProtocolFrameTree) {
-      ids.push(node.frame.id);
-      for (const c of node.childFrames ?? []) walk(c);
-    })(tree.frameTree);
-    return ids;
+    const tree = await cdp.send<{ frameTree: FrameTree }>("Page.getFrameTree");
+    return flattenFrameIds(tree.frameTree);
   } catch {
     return [];
   }
@@ -187,6 +218,8 @@ interface EnrichedNode {
   tag: string;
   type: string;
   value: string;
+  /** True when the element exposes a `value` property at all (input/select/custom). */
+  hasValueProp: boolean;
   automationId: string;
   bounds: DOMRect | null;
   visible: boolean;
@@ -220,8 +253,10 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
         let r = null;
         try { r = el.getBoundingClientRect(); } catch (e) {}
         const get = (a) => { try { return el.getAttribute ? (el.getAttribute(a) || '') : ''; } catch (e) { return ''; } };
-        let value = '';
-        try { value = ('value' in el && el.value != null) ? String(el.value) : ''; } catch (e) {}
+        let value = '', hasValueProp = false;
+        try {
+          if ('value' in el) { hasValueProp = true; value = el.value != null ? String(el.value) : ''; }
+        } catch (e) {}
 
         // ── Occlusion: shadow-piercing elementFromPoint at the element's center ──
         let occluded = false, modalBlocked = false;
@@ -235,7 +270,20 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
               if (!deeper || deeper === top) break;
               top = deeper;
             }
-            const related = top && (top === el || el.contains(top) || top.contains(el));
+            // Composed-path ancestry: climb parentNode AND across shadow
+            // boundaries (a ShadowRoot has no parentNode but exposes .host).
+            // Node.contains() stops at shadow boundaries, so el rendering its
+            // own content inside an open shadow root would look "covered" — this
+            // does not. related === same logical element across shadow trees.
+            const inLineage = (a, b) => {
+              let n = a;
+              while (n) {
+                if (n === b) return true;
+                n = n.parentNode || n.host || null;
+              }
+              return false;
+            };
+            const related = top && (inLineage(top, el) || inLineage(el, top));
             occluded = !!(top && !related);
             if (occluded) {
               let p = top;
@@ -259,6 +307,7 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
           type: get('type'),
           automationId: get('data-automation-id'),
           value: value,
+          hasValueProp: hasValueProp,
           bounds: r ? { x: r.left, y: r.top, width: r.width, height: r.height } : null,
           visible: !!(r && r.width > 0 && r.height > 0),
           occluded: occluded,

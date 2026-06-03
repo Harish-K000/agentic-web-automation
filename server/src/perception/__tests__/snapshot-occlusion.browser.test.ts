@@ -88,3 +88,52 @@ describe("captureSnapshot — occlusion + invalid", () => {
     expect(el!.invalid).toBe(true);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Flaw 2 regression: a custom element that renders its own content inside an
+// OPEN shadow root must NOT be reported occluded. The center-point pierce
+// descends into el's own shadow tree, so the topmost node is a descendant in
+// that shadow tree — `el.contains(top)` is false across the shadow boundary,
+// which would wrongly flag the field. (Workday custom dropdowns hit this.)
+// ---------------------------------------------------------------------------
+
+const SHADOW_FIXTURE = `<!DOCTYPE html>
+<html>
+<body style="margin:0">
+  <x-combo id="combo" role="textbox" aria-label="Shadow Combo" tabindex="0"
+           style="position:fixed;top:50px;left:10px;width:200px;height:30px"></x-combo>
+  <script>
+    const host = document.getElementById('combo');
+    const sr = host.attachShadow({ mode: 'open' });
+    sr.innerHTML = '<div style="width:100%;height:100%;background:#ddd">inner</div>';
+  </script>
+</body>
+</html>`;
+
+describe("captureSnapshot — open shadow self-content is not occlusion", () => {
+  let browser: Browser;
+  let snapshot: Snapshot;
+
+  beforeAll(async () => {
+    browser = await chromium.launch();
+    const page: Page = await browser.newPage();
+    await page.setViewportSize({ width: 800, height: 600 });
+    await page.setContent(SHADOW_FIXTURE, { waitUntil: "load" });
+    await page.waitForTimeout(300);
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.enable").catch(() => {});
+    await cdp.send("DOM.enable").catch(() => {});
+    await cdp.send("Accessibility.enable").catch(() => {});
+    snapshot = await captureSnapshot(cdp as any);
+  }, 60000);
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("does not flag a field covered by its own open-shadow content as occluded", () => {
+    const el = snapshot.elements.find((e) => e.label === "Shadow Combo");
+    expect(el).toBeTruthy();
+    expect(el!.occluded).toBeFalsy();
+  });
+});
