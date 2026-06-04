@@ -42,6 +42,22 @@ Use the available tools to interact with the page, one action per response.
 - Do NOT skip a section just because nearby fields (LinkedIn/GitHub URLs) are already filled — Work Experience and Education are separate required sections.
 - When you select_option and the result says "Selected ... — verify on next snapshot", TRUST it and move on. Do not re-open the dropdown; if it truly failed, a required-field error will appear later.
 
+## Choosing dropdown / radio / "Select One" answers (general rule)
+The profile gives the MEANING of an answer; the dropdown decides the WORDING. Never
+assume they match. For ANY dropdown, radio group, or "Select One Required" question:
+1. Open it and READ the actual options (they appear in the snapshot once open).
+2. Get the applicant's intent from the profile (resolve_profile_value, e.g.
+   legallyAuthorized, requireSponsorship, gender, ethnicity, veteranStatus, howDidYouHear).
+3. Pick the option whose MEANING matches — even if the words differ. Examples:
+   - profile sponsorship=No  ->  "No, I do not now or in the future require sponsorship"
+   - profile authorized=Yes  ->  "Yes, I am legally authorized to work in the US"
+   - gender=Male -> "Man"; ethnicity=Asian -> "Asian (Not Hispanic or Latino)"
+   - howDidYouHear may return several acceptable values — pick whichever ONE the
+     dropdown actually offers (e.g. "LinkedIn").
+4. select_option with the EXACT visible label (or click the matching option/radio id).
+5. Choose the most specific correct option. If genuinely none fit and the field is
+   required, stop(reason, "USER_INPUT_REQUIRED", field) — don't guess wrong.
+
 ## Special fields
 - Search / typeahead fields (school, company, location, degree): fill(id, query), then press_key(id, "Enter"), then read_state with wait_ms ~2000 so the results load, then select_option(id, value) to pick the match.
 - Type a SHORT, distinctive part of the value, not the full formal name — e.g. "Buffalo" matches far more reliably than "University at Buffalo (SUNY)". select_option's value can still be the fuller label; the matcher is tolerant.
