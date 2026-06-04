@@ -47,6 +47,8 @@ export interface SnapshotElement {
   occluded?: boolean;
   /** data-automation-id (Workday and similar ATS). */
   automationId?: string;
+  /** Nearest section heading — disambiguates generic controls ("Add", "Delete"). */
+  section?: string;
   bounds: DOMRect | null;
   /** Owning frameId, for debugging / OOPIF routing. */
   frameId: string;
@@ -159,6 +161,7 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
       invalid: axInvalid(ax),
       occluded: enriched.occluded || undefined,
       automationId: enriched.automationId || undefined,
+      section: enriched.section || undefined,
       bounds: enriched.bounds,
       frameId: frameOfBackend.get(backendNodeId) ?? frames[0] ?? "",
     });
@@ -221,6 +224,8 @@ interface EnrichedNode {
   /** True when the element exposes a `value` property at all (input/select/custom). */
   hasValueProp: boolean;
   automationId: string;
+  /** Nearest ancestor section heading text, for disambiguating generic controls. */
+  section: string;
   bounds: DOMRect | null;
   visible: boolean;
   /** Center point covered by an unrelated element. */
@@ -256,6 +261,21 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
         let value = '', hasValueProp = false;
         try {
           if ('value' in el) { hasValueProp = true; value = el.value != null ? String(el.value) : ''; }
+        } catch (e) {}
+
+        // Section context: the heading of the closest ancestor that contains one.
+        // Disambiguates generic controls ("Add" under Work Experience vs Education).
+        let section = '';
+        try {
+          let p = el.parentElement;
+          for (let depth = 0; p && depth < 8 && !section; depth++) {
+            const h = p.querySelector && p.querySelector('h1,h2,h3,h4,h5,[role="heading"]');
+            if (h && h.textContent) {
+              const t = h.textContent.replace(/\\s+/g, ' ').trim();
+              if (t && t.length <= 80) section = t;
+            }
+            p = p.parentElement;
+          }
         } catch (e) {}
 
         // ── Occlusion: shadow-piercing elementFromPoint at the element's center ──
@@ -308,6 +328,7 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
           automationId: get('data-automation-id'),
           value: value,
           hasValueProp: hasValueProp,
+          section: section,
           bounds: r ? { x: r.left, y: r.top, width: r.width, height: r.height } : null,
           visible: !!(r && r.width > 0 && r.height > 0),
           occluded: occluded,

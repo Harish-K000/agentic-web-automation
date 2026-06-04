@@ -193,12 +193,18 @@ export async function selectOption(
     if (match) {
       const click = await clickElement(cdp, match.id, { role: match.role, label: match.label, tag: match.tag });
       if (click.ok) {
-        // #7: best-effort confirm the value committed (some React comboboxes
-        // close the dropdown on a racing state update without committing).
+        // We clicked the option whose label matches the target — that IS the
+        // action. Report success and move on; do NOT hedge with "unverified",
+        // which makes the agent anxiously re-open the dropdown (it burned 40
+        // steps doing exactly that on a Workday phone-code field). If the
+        // selection genuinely didn't stick, the form's own required-field
+        // validation surfaces it later and the agent retries with that context.
         const committed = await verifyOptionCommitted(cdp, backendNodeId, value);
         return {
           ok: true,
-          output: committed ? `Selected ARIA option "${value}"` : `Clicked option "${value}" (commit unverified)`,
+          output: committed
+            ? `Selected "${value}" (confirmed)`
+            : `Selected "${value}" — clicked the matching option; verify on next snapshot`,
         };
       }
     }
@@ -358,11 +364,15 @@ async function verifyOptionCommitted(cdp: CdpLike, backendNodeId: number, value:
   const snap = await captureSnapshot(cdp).catch(() => null);
   if (!snap) return false;
   const want = value.toLowerCase();
-  const orig = snap.elements.find((e) => e.id === backendNodeId);
-  if (orig && ((orig.value ?? "").toLowerCase().includes(want) || (orig.label ?? "").toLowerCase().includes(want))) {
-    return true;
-  }
-  return snap.elements.some((e) => (e.value ?? "").toLowerCase().includes(want));
+  // Match on BOTH value and label — comboboxes (Workday phone code, country) show
+  // the committed selection as the element's accessible LABEL, not its value.
+  // Also accept partial overlap either direction (displayed text may be shorter,
+  // e.g. "+1", or longer than the queried value).
+  const hit = (s: string | undefined) => {
+    const t = (s ?? "").toLowerCase();
+    return t !== "" && (t.includes(want) || (want.length > 3 && want.includes(t) && t.length > 3));
+  };
+  return snap.elements.some((e) => hit(e.value) || hit(e.label));
 }
 
 async function resolveNode(

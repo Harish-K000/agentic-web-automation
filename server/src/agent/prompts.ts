@@ -37,6 +37,11 @@ Use the available tools to interact with the page, one action per response.
 4. To advance to the next section/page, click the page's advance control (the "Next", "Continue", or "Save and Continue" button). The loop then snapshots the new page and you keep filling.
 5. Call done() ONLY when the entire application is complete and nothing remains to do. done() ends the run and does NOT move between pages — never call it just to reach the next section.
 
+## Multi-entry sections (Work Experience, Education)
+- A section showing an "Add" button (the snapshot tags it with section=, e.g. "Add" section="Work Experience") is EMPTY and you must populate it. Click the section's Add button, then fill the sub-form that appears (job title, company, dates, school, degree, field of study) from the profile. Use "Add Another" for each additional entry in the profile's work history / education.
+- Do NOT skip a section just because nearby fields (LinkedIn/GitHub URLs) are already filled — Work Experience and Education are separate required sections.
+- When you select_option and the result says "Selected ... — verify on next snapshot", TRUST it and move on. Do not re-open the dropdown; if it truly failed, a required-field error will appear later.
+
 ## Special fields
 - Search / typeahead fields (school, company, location, degree): fill(id, query), then press_key(id, "Enter"), then read_state with wait_ms ~2000 so the results load, then select_option(id, value) to pick the match.
 - Dropdowns with many options (countries, states): use select_option(id, value) — it scrolls long/virtualized lists for you.
@@ -95,7 +100,11 @@ function elementLine(el: SnapshotElement): string {
   const inv = el.invalid ? " invalid=true" : "";
   const val = el.value ? ` value=${JSON.stringify(el.value)}` : ' value=""';
   const dis = el.disabled ? " (disabled)" : "";
-  return `[${el.id}] ${el.role || el.tag} "${el.label}"${typ}${req}${inv}${val}${dis}`;
+  // Section context disambiguates generic controls ("Add" under Work Experience
+  // vs Education). Only shown when the label is short/generic to limit noise.
+  const generic = el.label.length <= 14;
+  const sec = el.section && generic ? ` section=${JSON.stringify(el.section)}` : "";
+  return `[${el.id}] ${el.role || el.tag} "${el.label}"${sec}${typ}${req}${inv}${val}${dis}`;
 }
 
 /** Compute the trailing change marker(s) for an element vs the previous step. */
