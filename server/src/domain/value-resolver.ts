@@ -13,7 +13,7 @@ export type FieldIntent =
   | "howDidYouHear" | "isPreviousWorker"
   | "password"
   | "linkedin" | "website" | "resume" | "coverLetter"
-  | "school" | "degree" | "fieldOfStudy" | "graduationDate"
+  | "school" | "schoolAliases" | "degree" | "fieldOfStudy" | "graduationDate"
   | "company" | "jobTitle" | "startDate" | "endDate"
   | "currentlyWorking" | "workDescription"
   | "workAuthStatus" | "requireSponsorship" | "legallyAuthorized" | "visaType"
@@ -44,6 +44,7 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   resume: ["files.resume", "resume", "resumePath"],
   coverLetter: ["files.coverLetter", "coverLetter", "coverLetterPath"],
   school: ["education.0.school", "school", "university", "college"],
+  schoolAliases: ["education.0.aliases", "schoolAliases"],
   degree: ["education.0.degree", "degree", "degreeType"],
   fieldOfStudy: ["education.0.field", "fieldOfStudy", "major"],
   graduationDate: ["education.0.endDate", "graduationDate", "gradDate"],
@@ -71,6 +72,11 @@ export function resolveValue(
   const keys = INTENT_KEYS[intent as FieldIntent] ?? [];
   for (const key of keys) {
     const v = lookup(profile, key);
+    if (Array.isArray(v)) {
+      const joined = v.map((x) => String(x).trim()).filter(Boolean).join(", ");
+      if (joined !== "") return joined;
+      continue;
+    }
     if (v != null && String(v).trim() !== "") return String(v);
   }
   return undefined;

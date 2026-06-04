@@ -45,6 +45,7 @@ Use the available tools to interact with the page, one action per response.
 ## Special fields
 - Search / typeahead fields (school, company, location, degree): fill(id, query), then press_key(id, "Enter"), then read_state with wait_ms ~2000 so the results load, then select_option(id, value) to pick the match.
 - Type a SHORT, distinctive part of the value, not the full formal name — e.g. "Buffalo" matches far more reliably than "University at Buffalo (SUNY)". select_option's value can still be the fuller label; the matcher is tolerant.
+- School / company names differ across sites (e.g. "SUNY Buffalo", "University at Buffalo", "State University of New York at Buffalo" are the SAME school). After filtering, READ the actual options (read_state) and pick the one that matches the applicant by ANY of its known names — call resolve_profile_value("schoolAliases") to get the alias list. Then call select_option with the EXACT label shown in the dropdown (an exact label always matches). Do NOT pick a similarly-named but different institution (e.g. "Buffalo State College" is NOT "University at Buffalo").
 
 ## Education priority
 - The MOST RECENT / highest degree (the first education entry in the profile — the applicant's Master's) is MANDATORY. Always complete it.
