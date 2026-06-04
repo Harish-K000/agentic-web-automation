@@ -62,10 +62,10 @@ type FetchLike = (url: string, init: any) => Promise<{
 }>;
 /**
  * Call Bedrock via the runtime Converse REST endpoint using a Bedrock API key
- * (bearer token). No IAM env vars are required. The token is sent ONLY in the
- * Authorization header and is never logged or included in error messages.
- *
- * `fetchImpl` is injectable for testing; defaults to global fetch.
+ * (format: `bedrock-api-key-<base64>`). The full key is passed directly in the
+ * Authorization header — this is the correct usage. Keys embed STS temporary
+ * credentials and typically expire in ~1h; generate a new key from the AWS
+ * console if you receive 403 "Authentication failed".
  */
 export declare function callBedrockWithBearer(params: CallLLMParams, token: string, fetchImpl?: FetchLike): Promise<LLMResponse>;
 export declare function callBedrockLLM(params: CallLLMParams): Promise<LLMResponse>;

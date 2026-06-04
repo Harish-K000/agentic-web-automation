@@ -221,13 +221,13 @@ export function parseConverseResponse(data, model, onText) {
 }
 /**
  * Call Bedrock via the runtime Converse REST endpoint using a Bedrock API key
- * (bearer token). No IAM env vars are required. The token is sent ONLY in the
- * Authorization header and is never logged or included in error messages.
- *
- * `fetchImpl` is injectable for testing; defaults to global fetch.
+ * (format: `bedrock-api-key-<base64>`). The full key is passed directly in the
+ * Authorization header — this is the correct usage. Keys embed STS temporary
+ * credentials and typically expire in ~1h; generate a new key from the AWS
+ * console if you receive 403 "Authentication failed".
  */
 export async function callBedrockWithBearer(params, token, fetchImpl) {
-    const doFetch = (fetchImpl ?? globalThis.fetch);
+    const doFetch = fetchImpl ?? globalThis.fetch;
     const { messages, system, tools, model = getBedrockModel(), maxTokens = DEFAULT_MAX_TOKENS, signal, onText, } = params;
     const region = getBedrockRegion();
     const url = buildBearerConverseUrl(region, model);

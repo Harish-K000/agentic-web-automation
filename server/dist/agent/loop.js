@@ -19,15 +19,15 @@ import { callLLM as defaultCallLLM, getActiveCapabilities } from "../llm/client.
 import { getModelConfig } from "../llm/config.js";
 import { captureSnapshot } from "../perception/snapshot.js";
 import { withMarks } from "../perception/set-of-marks.js";
-import { fillField, clickElement, selectOption, scrollElement, } from "../action/act.js";
+import { fillField, clickElement, selectOption, scrollElement, pressKey, uploadFile, } from "../action/act.js";
 import { LoopGuard } from "./loop-guard.js";
 import { verifyFill, verifyNavigation } from "./verify.js";
 import { ActCache, makeCacheKey } from "./cache.js";
 import { resolveValue } from "../domain/value-resolver.js";
 import { classifyPrimaryAction, checkSensitiveField, finalSubmitBlocker, } from "../domain/safety-policy.js";
-import { buildSystemPrompt, formatSnapshot, buildPrevState, buildInitialMessages, appendAssistantTurn, appendToolResult, requiredFieldSummary, visionEnabled, buildPerceptionContent, compactImages, } from "./prompts.js";
-import { AGENT_TOOLS, WORKDAY_TOOLS } from "./tools.js";
-import { workdayStartApplication, workdayFillText, workdaySearchPrompt, workdaySelectPhoneCode, workdaySaveAndContinue, workdaySelectRadio, } from "../domain/workday.js";
+import { buildSystemPrompt, formatSnapshot, buildPrevState, buildInitialMessages, appendAssistantTurn, appendToolResult, requiredFieldSummary, visionEnabled, buildPerceptionContent, compactImages, compactHistory, } from "./prompts.js";
+import { AGENT_TOOLS } from "./tools.js";
+import { waitForReadyState, waitForDomSettle } from "../browser/cdp.js";
 const DEFAULT_MAX_STEPS = 60;
 // ---------------------------------------------------------------------------
 // Public entry-point
@@ -51,7 +51,7 @@ export async function runAgentLoop(cdp, opts) {
     if (url) {
         try {
             await cdp.send("Page.navigate", { url });
-            await waitForLoad(cdp);
+            await waitForReadyState(cdp);
             // Extra settle for SPAs (Workday React hydrates after readyState=complete)
             await waitForSpaSettle(cdp);
         }
@@ -101,19 +101,61 @@ export async function runAgentLoop(cdp, opts) {
         const isFirstTurn = messages.length <= 1;
         const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
         const perceptionContent = buildPerceptionContent(turnText, screenshot);
-        // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn
+        // Rebuild messages with the fresh snapshot as the last user turn.
+        //
+        // Bedrock Converse has two strict rules:
+        //   1. Messages must strictly alternate user / assistant.
+        //   2. A user message that contains a tool_result block MUST contain ONLY
+        //      tool_result blocks (no mixing with text/image).
+        //
+        // After appendToolResult, the last message is always user([tool_result]).
+        // Adding a fresh snapshot as a new user turn violates rule 1.
+        // Adding it as a sibling text block in the same message violates rule 2.
+        //
+        // Solution: embed the snapshot TEXT inside the tool_result's content string
+        // so the user message stays pure tool_result-only.  Semantically this means
+        // "here is the result of your action, and here is the current page state."
         if (isFirstTurn) {
             messages = [{ role: "user", content: perceptionContent }];
         }
         else {
-            messages = [...messages, { role: "user", content: perceptionContent }];
+            const last = messages[messages.length - 1];
+            const snapText = perceptionContent.find((b) => b.type === "text")?.text ?? "";
+            if (last?.role === "user" &&
+                Array.isArray(last.content) &&
+                last.content.length >= 1 &&
+                last.content.every((b) => b.type === "tool_result")) {
+                // Embed snapshot inside the LAST tool_result's content — keeps the user
+                // message pure tool_result (Bedrock rule 2) and avoids consecutive user
+                // turns (rule 1). Multiple tool_results (deferred extras) are preserved.
+                const blocks = last.content;
+                const lastTr = blocks[blocks.length - 1];
+                const existing = typeof lastTr.content === "string" ? lastTr.content : "";
+                messages = [
+                    ...messages.slice(0, -1),
+                    {
+                        role: "user",
+                        content: [
+                            ...blocks.slice(0, -1),
+                            { ...lastTr, content: existing + (snapText ? `\n\n${snapText}` : "") },
+                        ],
+                    },
+                ];
+            }
+            else {
+                // Not a tool_result turn (e.g. first step after a plain text assistant reply).
+                messages = [...messages, { role: "user", content: perceptionContent }];
+            }
         }
         // Bound image-token growth: keep only the 2 most recent screenshots.
         if (visionActive)
             messages = compactImages(messages, 2);
-        // Use Workday-specific tools when on a Workday page
-        const isWorkday = snap.url.includes("myworkday") || snap.url.includes("myworkdayjobs");
-        const activeTools = isWorkday ? [...AGENT_TOOLS, ...WORKDAY_TOOLS] : AGENT_TOOLS;
+        // Bound text growth: strip stale page snapshots from old tool_result turns
+        // (only the current page matters). Keeps token use roughly flat across a long
+        // run instead of climbing to ~90k+ by step 80.
+        messages = compactHistory(messages, 8);
+        // Single generic tool set everywhere — no domain-specific branching.
+        const activeTools = AGENT_TOOLS;
         let llmResponse;
         try {
             llmCalls++;
@@ -130,8 +172,13 @@ export async function runAgentLoop(cdp, opts) {
         }
         // Append assistant turn to history
         messages = appendAssistantTurn(messages, llmResponse.content);
-        // ── Extract tool call ───────────────────────────────────────────────────
-        const toolCall = llmResponse.content.find((b) => b.type === "tool_use");
+        // ── Extract tool call(s) ────────────────────────────────────────────────
+        // Bedrock may return multiple tool_use blocks in one assistant turn.
+        // We dispatch the FIRST only; extras get deferred tool_results so the
+        // conversation structure stays valid (each tool_use must have a tool_result).
+        const allToolUses = llmResponse.content.filter((b) => b.type === "tool_use");
+        const toolCall = allToolUses[0];
+        const extraToolUseIds = allToolUses.slice(1).map((t) => t.id);
         if (!toolCall) {
             // No tool call — model thinks it's done or gave a text answer
             if (!noCacheWrite && successfulActions.length > 0) {
@@ -141,12 +188,16 @@ export async function runAgentLoop(cdp, opts) {
         }
         emit(onStep, { step, type: "action", tool: toolCall.name });
         // ── Safety pre-check ────────────────────────────────────────────────────
+        // NOTE: all early returns here MUST append a tool_result first so the
+        // message history never has a dangling tool_use with no tool_result
+        // (Bedrock's Converse API rejects such conversations).
         if (toolCall.name === "fill") {
             const id = Number(toolCall.input.id);
             const el = snap.elements.find((e) => e.id === id);
             if (el) {
                 const sensitive = checkSensitiveField(el.label);
                 if (sensitive) {
+                    messages = appendToolResult(messages, toolCall.id, `Blocked: ${sensitive.message}`, extraToolUseIds);
                     if (!noCacheWrite && successfulActions.length > 0)
                         saveCache(cache, cacheKey, snap.url, successfulActions);
                     emit(onStep, { step, type: "blocker", detail: sensitive.errorCode });
@@ -163,6 +214,7 @@ export async function runAgentLoop(cdp, opts) {
                     if (!noCacheWrite && successfulActions.length > 0)
                         saveCache(cache, cacheKey, snap.url, successfulActions);
                     const b = finalSubmitBlocker(requiredFieldSummary(snap));
+                    messages = appendToolResult(messages, toolCall.id, `Blocked: ${b.message}`, extraToolUseIds);
                     emit(onStep, { step, type: "blocker", detail: b.errorCode });
                     return blocked(b, step, llmCalls, cacheHits);
                 }
@@ -170,8 +222,9 @@ export async function runAgentLoop(cdp, opts) {
         }
         // ── Dispatch ────────────────────────────────────────────────────────────
         const { toolResultText, ok, blocker } = await dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVerifier, sessionStart);
-        // Append tool result to history
-        messages = appendToolResult(messages, toolCall.id, toolResultText);
+        // Append tool result(s) — one for the dispatched call, deferred entries for
+        // any extra tool_use blocks the LLM returned (Bedrock needs all accounted for).
+        messages = appendToolResult(messages, toolCall.id, toolResultText, extraToolUseIds);
         if (blocker) {
             if (!noCacheWrite && successfulActions.length > 0)
                 saveCache(cache, cacheKey, snap.url, successfulActions);
@@ -228,7 +281,10 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
     const hints = el ? { role: el.role, label: el.label, tag: el.tag } : undefined;
     switch (name) {
         case "read_state": {
-            // Take a fresh snapshot and return as text
+            // Optionally wait for the DOM to settle first (async typeahead results).
+            const waitMs = typeof input.wait_ms === "number" ? input.wait_ms : 0;
+            if (waitMs > 0)
+                await waitForDomSettle(cdp, waitMs);
             const fresh = await captureSnapshot(cdp).catch(() => null);
             return {
                 toolResultText: fresh ? formatSnapshot(fresh) : "Snapshot failed.",
@@ -253,9 +309,12 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
             const beforeUrl = snap.url;
             const result = await clickElement(cdp, id, hints);
             if (result.ok) {
-                // Check if URL changed (navigation)
-                await sleep(400);
-                const navResult = await verifyNavigation(cdp, beforeUrl, 1500);
+                // Check if URL changed (navigation). Most clicks open modals / expand
+                // sections / toggle controls and never navigate, so cap the wait low:
+                // verifyNavigation returns the instant the URL changes, and only burns
+                // the full timeout on the (common) non-navigating case.
+                await sleep(250);
+                const navResult = await verifyNavigation(cdp, beforeUrl, 800);
                 return { toolResultText: navResult.evidence, ok: true };
             }
             return { toolResultText: result.output, ok: false };
@@ -271,7 +330,7 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
             const navUrl = String(input.url ?? "");
             try {
                 await cdp.send("Page.navigate", { url: navUrl });
-                await waitForLoad(cdp);
+                await waitForReadyState(cdp);
                 return { toolResultText: `Navigated to ${navUrl}`, ok: true };
             }
             catch (e) {
@@ -284,6 +343,28 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
             const result = await scrollElement(cdp, scrollId, dir);
             return { toolResultText: result.output, ok: result.ok };
         }
+        case "press_key": {
+            if (id === undefined)
+                return { toolResultText: "press_key: missing id", ok: false };
+            const key = String(input.key ?? "");
+            const result = await pressKey(cdp, id, key, hints);
+            return { toolResultText: result.output, ok: result.ok };
+        }
+        case "upload_file": {
+            if (id === undefined)
+                return { toolResultText: "upload_file: missing id", ok: false };
+            const docIntent = String(input.document ?? "resume");
+            const filePath = resolveValue(docIntent, profile);
+            if (!filePath) {
+                return {
+                    toolResultText: `No ${docIntent} path configured in profile`,
+                    ok: false,
+                    blocker: { errorCode: "USER_INPUT_REQUIRED", message: `No ${docIntent} file configured in the profile.` },
+                };
+            }
+            const result = await uploadFile(cdp, id, String(filePath));
+            return { toolResultText: result.output, ok: result.ok };
+        }
         case "resolve_profile_value": {
             const intent = String(input.intent ?? "");
             const value = resolveValue(intent, profile);
@@ -291,55 +372,6 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
                 toolResultText: value ? `Value for ${intent}: "${value}"` : `No profile value for intent "${intent}"`,
                 ok: true,
             };
-        }
-        case "workday_start_application": {
-            const wUrl = String(input.url ?? snap.url);
-            const r = await workdayStartApplication(cdp, wUrl);
-            return { toolResultText: r.ok ? "Started application" : r.message ?? "Start application failed", ok: r.ok };
-        }
-        case "workday_fill": {
-            if (id === undefined)
-                return { toolResultText: "workday_fill: missing id", ok: false };
-            const value = String(input.value ?? "");
-            const r = await workdayFillText(cdp, id, value);
-            return { toolResultText: r.ok ? `Filled "${value}"` : r.message ?? "Fill failed", ok: r.ok };
-        }
-        case "workday_search_prompt": {
-            if (id === undefined)
-                return { toolResultText: "workday_search_prompt: missing id", ok: false };
-            const searchText = String(input.search_text ?? "");
-            const targetValue = String(input.target_value ?? "");
-            const r = await workdaySearchPrompt(cdp, id, searchText, targetValue);
-            if (!r.ok && r.errorCode === "AMBIGUOUS_MATCH") {
-                return {
-                    toolResultText: r.message ?? "Ambiguous match",
-                    ok: false,
-                    blocker: { errorCode: "AMBIGUOUS_MATCH", message: r.message ?? "Ambiguous match" },
-                };
-            }
-            return { toolResultText: r.ok ? `Selected "${targetValue}"` : r.message ?? "Search prompt failed", ok: r.ok };
-        }
-        case "workday_select_phone_code": {
-            const value = String(input.value ?? "");
-            const r = await workdaySelectPhoneCode(cdp, value);
-            return { toolResultText: r.ok ? `Phone code set to "${value}"` : r.message ?? "Phone code failed", ok: r.ok };
-        }
-        case "workday_save_continue": {
-            const saveId = typeof input.id === "number" ? input.id : undefined;
-            const beforeUrl = snap.url;
-            const r = await workdaySaveAndContinue(cdp, saveId);
-            if (r.ok) {
-                await sleep(400);
-                const navResult = await verifyNavigation(cdp, beforeUrl, 3000);
-                return { toolResultText: navResult.evidence, ok: true };
-            }
-            return { toolResultText: r.message ?? "Save and Continue failed", ok: false };
-        }
-        case "workday_select_radio": {
-            const fieldLabel = String(input.field_label ?? "");
-            const answer = String(input.answer ?? "yes");
-            const r = await workdaySelectRadio(cdp, fieldLabel, answer);
-            return { toolResultText: r.ok ? `Radio "${fieldLabel}" set to ${answer}` : r.message ?? "Radio failed", ok: r.ok };
         }
         case "verify_email": {
             if (!emailVerifier) {
@@ -354,7 +386,7 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
                 sessionStart: start,
                 company: input.company ? String(input.company) : undefined,
                 jobTitle: input.job_title ? String(input.job_title) : undefined,
-                platform: snap.url.includes("myworkday") ? "workday" : undefined,
+                platform: undefined,
                 applicationUrl: snap.url,
             });
             if (result.status === "blocked") {
@@ -445,22 +477,6 @@ function emit(onStep, evt) {
         onStep?.(evt);
     }
     catch { /* non-fatal */ }
-}
-async function waitForLoad(cdp, timeoutMs = 15000) {
-    const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-        try {
-            const res = await cdp.send("Runtime.evaluate", {
-                expression: "document.readyState",
-                returnByValue: true,
-            });
-            const state = res?.result?.value;
-            if (state === "complete" || state === "interactive")
-                return;
-        }
-        catch { /* ignore */ }
-        await sleep(150);
-    }
 }
 /**
  * For SPAs (Workday React), readyState fires before the React tree renders.

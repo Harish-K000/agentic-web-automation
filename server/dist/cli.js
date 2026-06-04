@@ -21,6 +21,7 @@ import path from "path";
 import { CdpBrowser } from "./browser/cdp.js";
 import { runAgentLoop } from "./agent/loop.js";
 import { createGmailVerifier } from "./domain/gmail/email-verifier.js";
+import { callLLM as rawCallLLM } from "./llm/client.js";
 // ---------------------------------------------------------------------------
 // CLI argument parsing
 // ---------------------------------------------------------------------------
@@ -31,6 +32,69 @@ function arg(name) {
 function flag(name) {
     return process.argv.includes(name);
 }
+// ---------------------------------------------------------------------------
+// Run logger — writes JSONL entries to run-logs/run-<ts>.jsonl
+// ---------------------------------------------------------------------------
+const LOG_DIR = arg("--log-dir") ?? "./run-logs";
+const RUN_TS = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+const LOG_FILE = path.join(LOG_DIR, `run-${RUN_TS}.jsonl`);
+function ensureLogDir() {
+    if (!fs.existsSync(LOG_DIR))
+        fs.mkdirSync(LOG_DIR, { recursive: true });
+}
+let _stepCounter = 0;
+function logEntry(entry) {
+    try {
+        fs.appendFileSync(LOG_FILE, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+    }
+    catch { /* non-fatal */ }
+}
+function makeLoggingCallLLM(callLLM) {
+    return async (params) => {
+        const step = _stepCounter;
+        const t0 = Date.now();
+        // Log the request — redact image data to keep log readable
+        const safeMessages = params.messages.map((m) => ({
+            role: m.role,
+            content: Array.isArray(m.content)
+                ? m.content.map((b) => b.type === "image"
+                    ? { type: "image", media_type: b.source?.media_type, bytes: "<redacted>" }
+                    : b)
+                : m.content,
+        }));
+        logEntry({
+            event: "llm_request",
+            step,
+            model: params.model,
+            tool_count: params.tools?.length ?? 0,
+            tools: params.tools?.map((t) => t.name),
+            message_count: params.messages.length,
+            messages: safeMessages,
+        });
+        let response;
+        try {
+            response = await callLLM(params);
+        }
+        catch (err) {
+            logEntry({ event: "llm_error", step, error: err?.message ?? String(err), duration_ms: Date.now() - t0 });
+            throw err;
+        }
+        logEntry({
+            event: "llm_response",
+            step,
+            model: response.model ?? params.model,
+            stop_reason: response.stop_reason,
+            input_tokens: response.usage.input_tokens,
+            output_tokens: response.usage.output_tokens,
+            duration_ms: Date.now() - t0,
+            content: response.content,
+        });
+        return response;
+    };
+}
+// ---------------------------------------------------------------------------
+// CLI args
+// ---------------------------------------------------------------------------
 const task = arg("--task");
 const url = arg("--url");
 const profilePath = arg("--profile") ?? "./profile/profile.json";
@@ -38,7 +102,7 @@ const allowFinalSubmit = flag("--allow-final-submit");
 const noCache = flag("--no-cache");
 const maxSteps = arg("--max-steps") ? parseInt(arg("--max-steps"), 10) : 60;
 const debugPort = arg("--debug-port") ? parseInt(arg("--debug-port"), 10) : 9222;
-const model = arg("--model") ?? "claude-haiku-4-5-20251001";
+const model = arg("--model"); // undefined → loop uses models.properties
 const verbose = flag("--verbose") || flag("-v");
 if (!task) {
     console.error("Error: --task is required");
@@ -65,6 +129,9 @@ function loadProfile(filePath) {
 // Main
 // ---------------------------------------------------------------------------
 async function main() {
+    ensureLogDir();
+    logEntry({ event: "run_start", task, url, model, maxSteps, allowFinalSubmit });
+    console.log(`[cli] Run log: ${path.resolve(LOG_FILE)}`);
     const profile = loadProfile(profilePath);
     const emailVerifier = createGmailVerifier();
     if (!emailVerifier) {
@@ -91,6 +158,10 @@ async function main() {
         console.log("[cli] Final submit: ALLOWED");
     console.log("");
     const onStep = (event) => {
+        _stepCounter = event.step;
+        // Always log every step event to file
+        logEntry({ event: "step_event", ...event });
+        // Print to stdout when verbose
         const line = formatStep(event);
         if (line)
             process.stdout.write(line + "\n");
@@ -108,7 +179,9 @@ async function main() {
             cacheDir,
             model,
             emailVerifier,
-            onStep: verbose ? onStep : undefined,
+            callLLM: makeLoggingCallLLM(rawCallLLM),
+            // always emit step events so we log them; verbose also prints to stdout
+            onStep,
         });
     }
     finally {
@@ -133,6 +206,8 @@ async function main() {
             console.log(`  Field:   ${result.blocker.field}`);
     }
     console.log("─".repeat(60) + "\n");
+    logEntry({ event: "run_end", status: result.status, steps: result.steps, llmCalls: result.llmCalls, cacheHits: result.cacheHits, blocker: result.blocker ?? null });
+    console.log(`[cli] Full log: ${path.resolve(LOG_FILE)}\n`);
     process.exit(result.status === "complete" ? 0 : 1);
 }
 function formatStep(event) {

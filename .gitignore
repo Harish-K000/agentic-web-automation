@@ -10,7 +10,12 @@ server/node_modules/
 .env.*.local
 models.properties
 server/run.ps1
+server/run-login.ps1
 run.ps1
+
+# Generated runtime cache (may contain field values)
+act-cache.json
+server/act-cache.json
 
 # Run logs (contain LLM payloads)
 server/run-logs/

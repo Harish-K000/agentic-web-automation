@@ -11,8 +11,16 @@ export const AGENT_TOOLS = [
     {
         name: "read_state",
         description: "Return the current page state as an indexed list of form elements and buttons. " +
-            "Call this when you need a fresh view after navigation or DOM changes.",
-        input_schema: { type: "object", properties: {}, required: [] },
+            "Call this when you need a fresh view after navigation or DOM changes. After a " +
+            "remote search (press_key 'Enter'), pass wait_ms (e.g. 2000) so the snapshot " +
+            "waits for results to load before reading.",
+        input_schema: {
+            type: "object",
+            properties: {
+                wait_ms: { type: "number", description: "Wait until the DOM settles, up to this many ms, before snapshotting (default 0)" },
+            },
+            required: [],
+        },
     },
     {
         name: "fill",
@@ -74,6 +82,34 @@ export const AGENT_TOOLS = [
         },
     },
     {
+        name: "press_key",
+        description: "Focus an element and press a single key. Use press_key(id, 'Enter') after " +
+            "fill() to trigger a remote typeahead/search, then read_state to see results. " +
+            "Supported keys: Enter, Tab, Escape, ArrowDown, ArrowUp.",
+        input_schema: {
+            type: "object",
+            properties: {
+                id: { type: "number", description: "Element id to focus before the key press" },
+                key: { type: "string", enum: ["Enter", "Tab", "Escape", "ArrowDown", "ArrowUp"], description: "Key to press" },
+            },
+            required: ["id", "key"],
+        },
+    },
+    {
+        name: "upload_file",
+        description: "Upload the applicant's resume or cover letter to a file input. The file " +
+            "path comes from the profile — you only choose WHICH document. Call this on " +
+            "any <input type=file> (shown with inputType 'file' in the page state).",
+        input_schema: {
+            type: "object",
+            properties: {
+                id: { type: "number", description: "Element id of the file input" },
+                document: { type: "string", enum: ["resume", "coverLetter"], description: "Which document to upload" },
+            },
+            required: ["id", "document"],
+        },
+    },
+    {
         name: "resolve_profile_value",
         description: "Look up the applicant's profile value for a field intent (e.g. 'firstName', 'email', 'city'). " +
             "Always call this before fill() — never guess values.",
@@ -90,9 +126,25 @@ export const AGENT_TOOLS = [
         },
     },
     {
+        name: "verify_email",
+        description: "Fetch the latest verification email (OTP code or magic link) from Gmail IMAP and " +
+            "return it so you can fill the code field or navigate the magic link. " +
+            "Works on any ATS that emails a code/link. Requires GMAIL_IMAP_USER and " +
+            "GMAIL_IMAP_APP_PASSWORD env vars.",
+        input_schema: {
+            type: "object",
+            properties: {
+                company: { type: "string", description: "Company name hint for email matching" },
+                job_title: { type: "string", description: "Job title hint for email matching" },
+            },
+            required: [],
+        },
+    },
+    {
         name: "done",
-        description: "Signal that the current page is fully filled and the advance button has been clicked. " +
-            "The loop takes a fresh snapshot to confirm.",
+        description: "Call this ONLY when the entire application is complete and there is nothing left to do — " +
+            "it ends the run. To move to the next page/section, click the advance button " +
+            "('Next' / 'Continue' / 'Save and Continue') instead; do not use done() for that.",
         input_schema: {
             type: "object",
             properties: {
@@ -127,98 +179,5 @@ export const AGENT_TOOLS = [
         },
     },
 ];
-// ---------------------------------------------------------------------------
-// Workday domain tools (deterministic — no LLM inside)
-// ---------------------------------------------------------------------------
-export const WORKDAY_TOOLS = [
-    {
-        name: "workday_start_application",
-        description: "Navigate to the Workday job's /apply URL and click 'Apply Manually'. " +
-            "Call this when you see the 'Start Your Application' modal or are on a Workday job details page.",
-        input_schema: {
-            type: "object",
-            properties: {
-                url: { type: "string", description: "Current Workday job URL (will be rewritten to /apply if needed)" },
-            },
-            required: ["url"],
-        },
-    },
-    {
-        name: "workday_fill",
-        description: "Fill a Workday text field using React-compatible insertText events. " +
-            "Prefer this over fill() for Workday inputs.",
-        input_schema: {
-            type: "object",
-            properties: {
-                id: { type: "number", description: "Element backendNodeId from the page state" },
-                value: { type: "string", description: "Text to fill" },
-            },
-            required: ["id", "value"],
-        },
-    },
-    {
-        name: "workday_search_prompt",
-        description: "For Workday fields that require typing + Enter to trigger a remote search " +
-            "(school, company, degree, field of study): type searchText, press Enter, wait for results, " +
-            "and click the best match.",
-        input_schema: {
-            type: "object",
-            properties: {
-                id: { type: "number", description: "Element backendNodeId of the search input" },
-                search_text: { type: "string", description: "Short query to type (3–12 chars)" },
-                target_value: { type: "string", description: "Full target value to match in results" },
-            },
-            required: ["id", "search_text", "target_value"],
-        },
-    },
-    {
-        name: "workday_select_phone_code",
-        description: "Select the country calling code from Workday's virtualized phone-code dropdown.",
-        input_schema: {
-            type: "object",
-            properties: {
-                value: { type: "string", description: "Country code to select, e.g. 'United States of America (+1)'" },
-            },
-            required: ["value"],
-        },
-    },
-    {
-        name: "workday_save_continue",
-        description: "Click the Workday 'Save and Continue' / 'Next' button to advance to the next step.",
-        input_schema: {
-            type: "object",
-            properties: {
-                id: { type: "number", description: "Element backendNodeId (optional; found by label if omitted)" },
-            },
-            required: [],
-        },
-    },
-    {
-        name: "workday_select_radio",
-        description: "Select a Yes/No radio button by its field label and semantic answer.",
-        input_schema: {
-            type: "object",
-            properties: {
-                field_label: { type: "string", description: "The question label, e.g. 'Are you legally authorized to work?'" },
-                answer: { type: "string", enum: ["yes", "no"], description: "yes or no" },
-            },
-            required: ["field_label", "answer"],
-        },
-    },
-    {
-        name: "verify_email",
-        description: "Fetch the latest verification email (OTP code or magic link) from Gmail IMAP and " +
-            "return it so you can fill the code field or navigate the magic link. " +
-            "Requires GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD env vars.",
-        input_schema: {
-            type: "object",
-            properties: {
-                company: { type: "string", description: "Company name hint for email matching" },
-                job_title: { type: "string", description: "Job title hint for email matching" },
-            },
-            required: [],
-        },
-    },
-];
-/** All tools the LLM sees in a Workday job application run. */
-export const ALL_TOOLS = [...AGENT_TOOLS, ...WORKDAY_TOOLS];
+/** All tools the LLM sees — one generic set for every ATS. */
+export const ALL_TOOLS = [...AGENT_TOOLS];

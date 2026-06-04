@@ -16,5 +16,5 @@
  * crawl4ai's explicit `done` signal. No code copied.
  */
 import type { AgentOptions, AgentResult } from "./types.js";
-import type { CdpLike } from "../browser/cdp.js";
+import { type CdpLike } from "../browser/cdp.js";
 export declare function runAgentLoop(cdp: CdpLike, opts: AgentOptions): Promise<AgentResult>;

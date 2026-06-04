@@ -8,6 +8,5 @@
  */
 import type { Tool } from "../llm/client.js";
 export declare const AGENT_TOOLS: Tool[];
-export declare const WORKDAY_TOOLS: Tool[];
-/** All tools the LLM sees in a Workday job application run. */
+/** All tools the LLM sees — one generic set for every ATS. */
 export declare const ALL_TOOLS: Tool[];
