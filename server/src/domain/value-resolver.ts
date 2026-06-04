@@ -11,6 +11,7 @@ export type FieldIntent =
   | "country" | "postalCode"
   | "phoneCountryCode" | "phoneNumber" | "phoneExtension" | "phoneDeviceType"
   | "howDidYouHear" | "isPreviousWorker"
+  | "password"
   | "linkedin" | "website" | "resume" | "coverLetter"
   | "school" | "degree" | "fieldOfStudy" | "graduationDate"
   | "company" | "jobTitle" | "startDate" | "endDate"
@@ -25,6 +26,7 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   middleName: ["personal.middleName", "middleName", "middle_name"],
   preferredName: ["personal.preferredName", "preferredName", "nickname"],
   email: ["personal.email", "credentials.email", "email", "emailAddress"],
+  password: ["credentials.password", "password"],
   addressLine1: ["personal.address", "addressLine1", "address1", "streetAddress"],
   addressLine2: ["personal.address2", "addressLine2", "address2"],
   city: ["personal.city", "city", "address.city"],

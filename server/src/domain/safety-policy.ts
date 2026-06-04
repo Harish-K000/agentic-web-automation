@@ -13,7 +13,7 @@ export type PrimaryActionKind = "advance" | "final_submit";
 export function classifyPrimaryAction(label: string | undefined): PrimaryActionKind {
   const l = (label ?? "").toLowerCase().trim();
   if (!l) return "advance";
-  if (/save and continue|save & continue|^next\b|^continue\b|review|previous|back/.test(l)) {
+  if (/save and continue|save & continue|^next\b|^continue\b|review|previous|back|^sign in\b|^log in\b|^login\b|^signin\b/.test(l)) {
     return "advance";
   }
   if (/submit application|submit your application|submit my application|^submit\b|finish and submit|complete application|send application|apply now and submit/.test(l)) {

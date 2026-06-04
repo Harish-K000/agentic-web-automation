@@ -163,22 +163,49 @@ export async function runAgentLoop(
     const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
     const perceptionContent = buildPerceptionContent(turnText, screenshot);
 
-    // Rebuild messages with the fresh snapshot (+ optional image) as the last user turn.
-    // Bedrock's Converse API requires strictly alternating user/assistant turns — never
-    // two consecutive user messages. After appendToolResult the last message is always
-    // a user (tool_result) turn, so we FOLD the next snapshot into that same user
-    // message rather than appending a new one. This keeps the turn structure legal.
+    // Rebuild messages with the fresh snapshot as the last user turn.
+    //
+    // Bedrock Converse has two strict rules:
+    //   1. Messages must strictly alternate user / assistant.
+    //   2. A user message that contains a tool_result block MUST contain ONLY
+    //      tool_result blocks (no mixing with text/image).
+    //
+    // After appendToolResult, the last message is always user([tool_result]).
+    // Adding a fresh snapshot as a new user turn violates rule 1.
+    // Adding it as a sibling text block in the same message violates rule 2.
+    //
+    // Solution: embed the snapshot TEXT inside the tool_result's content string
+    // so the user message stays pure tool_result-only.  Semantically this means
+    // "here is the result of your action, and here is the current page state."
     if (isFirstTurn) {
       messages = [{ role: "user", content: perceptionContent }];
     } else {
       const last = messages[messages.length - 1];
-      if (last?.role === "user" && Array.isArray(last.content)) {
-        // Merge snapshot into the existing user turn (avoids consecutive user turns).
+      const snapText = (perceptionContent as any[]).find((b: any) => b.type === "text")?.text ?? "";
+      if (
+        last?.role === "user" &&
+        Array.isArray(last.content) &&
+        (last.content as any[]).length >= 1 &&
+        (last.content as any[]).every((b: any) => b.type === "tool_result")
+      ) {
+        // Embed snapshot inside the LAST tool_result's content — keeps the user
+        // message pure tool_result (Bedrock rule 2) and avoids consecutive user
+        // turns (rule 1). Multiple tool_results (deferred extras) are preserved.
+        const blocks = last.content as any[];
+        const lastTr = blocks[blocks.length - 1];
+        const existing = typeof lastTr.content === "string" ? lastTr.content : "";
         messages = [
           ...messages.slice(0, -1),
-          { role: "user" as const, content: [...(last.content as any[]), ...perceptionContent] },
+          {
+            role: "user" as const,
+            content: [
+              ...blocks.slice(0, -1),
+              { ...lastTr, content: existing + (snapText ? `\n\n${snapText}` : "") },
+            ],
+          },
         ];
       } else {
+        // Not a tool_result turn (e.g. first step after a plain text assistant reply).
         messages = [...messages, { role: "user", content: perceptionContent }];
       }
     }
@@ -208,10 +235,15 @@ export async function runAgentLoop(
     // Append assistant turn to history
     messages = appendAssistantTurn(messages, llmResponse.content);
 
-    // ── Extract tool call ───────────────────────────────────────────────────
-    const toolCall = llmResponse.content.find(
+    // ── Extract tool call(s) ────────────────────────────────────────────────
+    // Bedrock may return multiple tool_use blocks in one assistant turn.
+    // We dispatch the FIRST only; extras get deferred tool_results so the
+    // conversation structure stays valid (each tool_use must have a tool_result).
+    const allToolUses = llmResponse.content.filter(
       (b: any) => b.type === "tool_use",
-    ) as { type: "tool_use"; id: string; name: string; input: Record<string, any> } | undefined;
+    ) as Array<{ type: "tool_use"; id: string; name: string; input: Record<string, any> }>;
+    const toolCall = allToolUses[0];
+    const extraToolUseIds = allToolUses.slice(1).map((t) => t.id);
 
     if (!toolCall) {
       // No tool call — model thinks it's done or gave a text answer
@@ -233,7 +265,7 @@ export async function runAgentLoop(
       if (el) {
         const sensitive = checkSensitiveField(el.label);
         if (sensitive) {
-          messages = appendToolResult(messages, toolCall.id, `Blocked: ${sensitive.message}`);
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${sensitive.message}`, extraToolUseIds);
           if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
           emit(onStep, { step, type: "blocker", detail: sensitive.errorCode });
           return blocked(sensitive, step, llmCalls, cacheHits);
@@ -249,7 +281,7 @@ export async function runAgentLoop(
         if (kind === "final_submit" && !allowFinalSubmit) {
           if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
           const b = finalSubmitBlocker(requiredFieldSummary(snap));
-          messages = appendToolResult(messages, toolCall.id, `Blocked: ${b.message}`);
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${b.message}`, extraToolUseIds);
           emit(onStep, { step, type: "blocker", detail: b.errorCode });
           return blocked(b, step, llmCalls, cacheHits);
         }
@@ -259,8 +291,9 @@ export async function runAgentLoop(
     // ── Dispatch ────────────────────────────────────────────────────────────
     const { toolResultText, ok, blocker } = await dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVerifier, sessionStart);
 
-    // Append tool result to history
-    messages = appendToolResult(messages, toolCall.id, toolResultText);
+    // Append tool result(s) — one for the dispatched call, deferred entries for
+    // any extra tool_use blocks the LLM returned (Bedrock needs all accounted for).
+    messages = appendToolResult(messages, toolCall.id, toolResultText, extraToolUseIds);
 
     if (blocker) {
       if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);

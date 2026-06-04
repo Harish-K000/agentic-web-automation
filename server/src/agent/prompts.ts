@@ -275,21 +275,27 @@ export function appendToolResult(
   messages: Message[],
   toolUseId: string,
   result: string,
-  nextSnapshot?: string,
+  extraToolUseIds: string[] = [],
 ): Message[] {
-  // The assistant's tool_use block was already appended before dispatch.
-  // Append the tool_result then the next perception turn.
-  const updated: Message[] = [
+  // Build one user message with ALL tool_results for the assistant turn.
+  // Bedrock Converse requires: if assistant has N tool_use blocks, the NEXT
+  // user message must have exactly N tool_result blocks (one per ID).
+  // Extras beyond the first dispatched action get a "deferred" result so the
+  // conversation stays structurally valid.
+  return [
     ...messages,
     {
       role: "user",
       content: [
         { type: "tool_result", tool_use_id: toolUseId, content: result },
-        ...(nextSnapshot ? [{ type: "text" as const, text: nextSnapshot }] : []),
+        ...extraToolUseIds.map((id) => ({
+          type: "tool_result" as const,
+          tool_use_id: id,
+          content: "Deferred: only one action per step is executed.",
+        })),
       ],
     },
   ];
-  return updated;
 }
 
 export function appendAssistantTurn(messages: Message[], content: any[]): Message[] {
