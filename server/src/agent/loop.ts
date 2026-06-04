@@ -48,6 +48,7 @@ import {
   visionEnabled,
   buildPerceptionContent,
   compactImages,
+  compactHistory,
   type PrevState,
 } from "./prompts.js";
 import { AGENT_TOOLS } from "./tools.js";
@@ -211,6 +212,10 @@ export async function runAgentLoop(
     }
     // Bound image-token growth: keep only the 2 most recent screenshots.
     if (visionActive) messages = compactImages(messages, 2);
+    // Bound text growth: strip stale page snapshots from old tool_result turns
+    // (only the current page matters). Keeps token use roughly flat across a long
+    // run instead of climbing to ~90k+ by step 80.
+    messages = compactHistory(messages, 8);
 
     // Single generic tool set everywhere — no domain-specific branching.
     const activeTools = AGENT_TOOLS;

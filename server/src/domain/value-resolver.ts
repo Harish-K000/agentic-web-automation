@@ -38,7 +38,7 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   phoneExtension: ["personal.phoneExtension", "phone.extension", "phoneExtension"],
   phoneDeviceType: ["personal.phoneType", "phone.deviceType", "phoneDeviceType"],
   howDidYouHear: ["standardAnswers.howDidYouHear", "howDidYouHear", "source"],
-  isPreviousWorker: ["standardAnswers.previouslyEmployed", "isPreviousWorker", "formerEmployee"],
+  isPreviousWorker: ["standardAnswers.previouslyEmployedHere", "standardAnswers.previouslyEmployed", "isPreviousWorker", "formerEmployee"],
   linkedin: ["personal.linkedin", "linkedin", "linkedinUrl"],
   website: ["personal.github", "personal.website", "website", "portfolio"],
   resume: ["files.resume", "resume", "resumePath"],

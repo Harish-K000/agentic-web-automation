@@ -255,12 +255,42 @@ export async function uploadFile(
   backendNodeId: number,
   filePath: string,
 ): Promise<ActResult> {
+  const objectId = await resolveNode(cdp, backendNodeId);
+  if (!objectId) return { ok: false, output: `Cannot resolve element ${backendNodeId}` };
+
   try {
     await scrollIntoView(cdp, backendNodeId);
-    await cdp.send("DOM.setFileInputFiles", { backendNodeId, files: [filePath] });
+
+    // The element the LLM targets is usually a "Select file" BUTTON that triggers
+    // a hidden <input type=file>. JS can't set input.files, and the hidden input
+    // isn't in the snapshot — so find it from the button and set files via CDP.
+    const res = await cdp.send<any>("Runtime.callFunctionOn", {
+      objectId,
+      returnByValue: false,
+      functionDeclaration: `function() {
+        const isFile = (n) => n && n.tagName === 'INPUT' && n.type === 'file';
+        if (isFile(this)) return this;
+        let p = this;
+        for (let d = 0; p && d < 6; d++) {
+          const inp = p.querySelector && p.querySelector('input[type=file]');
+          if (inp) return inp;
+          p = p.parentElement;
+        }
+        return document.querySelector('input[type=file]');
+      }`,
+    });
+    const fileObjectId = res?.result?.objectId;
+    if (!fileObjectId) {
+      return { ok: false, output: "No file input found near this element" };
+    }
+
+    await cdp.send("DOM.setFileInputFiles", { objectId: fileObjectId, files: [filePath] });
+    await cdp.send("Runtime.releaseObject", { objectId: fileObjectId }).catch(() => {});
     return { ok: true, output: `Uploaded ${filePath}` };
   } catch (e: any) {
     return { ok: false, output: `Upload failed: ${e?.message ?? e}` };
+  } finally {
+    await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
   }
 }
 

@@ -66,3 +66,60 @@ describe("uploadFile", () => {
     expect(name).toMatch(/agentic-resume-\d+\.pdf/);
   }, 30000);
 });
+
+// ---------------------------------------------------------------------------
+// Workday pattern: a "Select file" BUTTON triggers a hidden <input type=file>.
+// The hidden input never appears in the snapshot, so upload_file is called on
+// the button id and must locate the associated file input itself.
+// ---------------------------------------------------------------------------
+
+const HIDDEN_FIXTURE = `<!DOCTYPE html>
+<html>
+<body>
+  <div data-automation-id="resumeSection">
+    <button id="picker" aria-label="Select file" type="button" style="width:120px;height:32px">Select file</button>
+    <input id="hidden-file" type="file" style="display:none" aria-label="Resume" />
+  </div>
+</body>
+</html>`;
+
+describe("uploadFile — hidden input behind a Select file button", () => {
+  let browser: Browser;
+  let page: Page;
+  let cdp: any;
+  let resumePath: string;
+
+  beforeAll(async () => {
+    resumePath = join(tmpdir(), `agentic-resume2-${Date.now()}.pdf`);
+    writeFileSync(resumePath, "%PDF-1.4 fake resume 2");
+    browser = await chromium.launch();
+    page = await browser.newPage();
+    await page.setContent(HIDDEN_FIXTURE, { waitUntil: "load" });
+    await page.waitForTimeout(200);
+    cdp = await page.context().newCDPSession(page);
+    await cdp.send("Page.enable").catch(() => {});
+    await cdp.send("DOM.enable").catch(() => {});
+    await cdp.send("Runtime.enable").catch(() => {});
+    await cdp.send("Accessibility.enable").catch(() => {});
+  }, 60000);
+
+  afterAll(async () => {
+    await browser?.close();
+  });
+
+  it("finds the hidden file input from the button and sets the file", async () => {
+    const snap = await captureSnapshot(cdp);
+    // The hidden input is NOT in the snapshot; the agent sees the button.
+    const btn = snap.elements.find((e) => e.label === "Select file");
+    expect(btn, "Select file button should be in snapshot").toBeTruthy();
+
+    const res = await uploadFile(cdp, btn!.id, resumePath);
+    expect(res.ok, res.output).toBe(true);
+
+    const name = await page.evaluate(() => {
+      const el = document.getElementById("hidden-file") as HTMLInputElement;
+      return el.files && el.files[0] ? el.files[0].name : null;
+    });
+    expect(name).toMatch(/agentic-resume2-\d+\.pdf/);
+  }, 30000);
+});

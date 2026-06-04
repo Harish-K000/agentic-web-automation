@@ -311,6 +311,39 @@ export function appendAssistantTurn(messages: Message[], content: any[]): Messag
   return [...messages, { role: "assistant", content }];
 }
 
+/**
+ * Trim stale page snapshots out of OLD tool_result turns to bound context growth.
+ * Each tool_result carries the action outcome plus the page snapshot at that step
+ * (folded in by the loop). Only the current page matters, so for turns older than
+ * the last `keepRecent` messages we keep the action outcome (the line(s) before
+ * the snapshot) and drop the rest. tool_use_id is preserved so Bedrock's
+ * tool_use↔tool_result pairing stays valid. The first turn (task) is never touched.
+ */
+export function compactHistory(messages: Message[], keepRecent = 6): Message[] {
+  if (messages.length <= keepRecent + 1) return messages;
+  return messages.map((m, i) => {
+    const fromEnd = messages.length - i;
+    if (i === 0 || fromEnd <= keepRecent) return m;
+    if (m.role !== "user" || !Array.isArray(m.content)) return m;
+    let changed = false;
+    const content = m.content.map((b: any) => {
+      if (b.type === "tool_result" && typeof b.content === "string") {
+        const short = shortenToolResult(b.content);
+        if (short !== b.content) { changed = true; return { ...b, content: short }; }
+      }
+      return b;
+    });
+    return changed ? { ...m, content } : m;
+  });
+}
+
+/** Keep the action outcome (before the folded snapshot) and drop the snapshot. */
+function shortenToolResult(s: string): string {
+  const idx = s.indexOf("\n\n");
+  if (idx < 0) return s.length > 200 ? s.slice(0, 200) + " …[trimmed]" : s;
+  return s.slice(0, idx) + "\n[older page state omitted]";
+}
+
 // ---------------------------------------------------------------------------
 // Required-field summary for stop messages
 // ---------------------------------------------------------------------------
