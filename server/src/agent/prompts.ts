@@ -44,6 +44,13 @@ Use the available tools to interact with the page, one action per response.
 
 ## Special fields
 - Search / typeahead fields (school, company, location, degree): fill(id, query), then press_key(id, "Enter"), then read_state with wait_ms ~2000 so the results load, then select_option(id, value) to pick the match.
+- Type a SHORT, distinctive part of the value, not the full formal name — e.g. "Buffalo" matches far more reliably than "University at Buffalo (SUNY)". select_option's value can still be the fuller label; the matcher is tolerant.
+
+## When a dropdown option is not found
+If select_option reports the option was not found:
+1. Retry ONCE with a shorter / more generic query (e.g. just a city or key word).
+2. If it's a free-text combobox (you can type into it), the value you typed is acceptable — leave it and move on.
+3. If it's a strict required dropdown with genuinely no matching option, call stop(reason, "USER_INPUT_REQUIRED", field) so a human can resolve it. Do NOT keep retrying the same value — that just trips the loop guard.
 - Dropdowns with many options (countries, states): use select_option(id, value) — it scrolls long/virtualized lists for you.
 - File upload: a field with inputType "file" is a resume/cover-letter upload — call upload_file(id, "resume") or upload_file(id, "coverLetter"). Never fill() a file field.
 
