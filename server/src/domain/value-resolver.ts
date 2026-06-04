@@ -33,7 +33,7 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   state: ["personal.state", "state", "address.state", "province"],
   country: ["personal.country", "country", "address.country"],
   postalCode: ["personal.zip", "postalCode", "zip", "zipCode", "postcode"],
-  phoneCountryCode: ["personal.phoneCountryCode", "phone.countryCode", "phoneCountryCode"],
+  phoneCountryCode: ["dropdownKeywords.Country Phone Code", "dropdownKeywords.Phone Country Code", "personal.phoneCountryCode", "phone.countryCode", "phoneCountryCode"],
   phoneNumber: ["personal.phone", "phone.number", "phoneNumber", "phone", "mobile"],
   phoneExtension: ["personal.phoneExtension", "phone.extension", "phoneExtension"],
   phoneDeviceType: ["personal.phoneType", "phone.deviceType", "phoneDeviceType"],

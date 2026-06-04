@@ -9,6 +9,12 @@ server/node_modules/
 .env.local
 .env.*.local
 models.properties
+server/run.ps1
+run.ps1
+
+# Run logs (contain LLM payloads)
+server/run-logs/
+run-logs/
 src/background/modules/local-secrets.js
 *.pem
 service-account*.json
@@ -18,6 +24,9 @@ service-account*.json
 profile/resume.pdf
 profile/cover.pdf
 profile/cover.docx
+# Profile copies with credentials — never commit
+server/profile/
+server/.cache/
 profile/*.pdf
 profile/*.doc
 profile/*.docx
