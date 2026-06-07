@@ -100,6 +100,10 @@ export function convertMessages(system: ContentBlockText[], messages: Message[])
     // role === "user": may hold text, images, and/or tool_result blocks.
     const parts: any[] = [];
     let hasImage = false;
+    // Screenshots folded into a tool_result (see loop.ts). OpenAI/Ollama `tool`
+    // messages are text-only, so we can't keep them there — collect and re-emit
+    // them as a follow-up user image message below (live vision each step).
+    const toolResultImages: any[] = [];
 
     for (const block of msg.content) {
       if (block.type === "text") {
@@ -115,7 +119,7 @@ export function convertMessages(system: ContentBlockText[], messages: Message[])
         } else if (Array.isArray(tr.content)) {
           for (const c of tr.content) {
             if (c.type === "text") textChunks.push(c.text);
-            else if (c.type === "image") textChunks.push("[screenshot in tool result]");
+            else if (c.type === "image") toolResultImages.push(imageUrlPart(c as ContentBlockImage));
           }
         }
         out.push({
@@ -130,6 +134,16 @@ export function convertMessages(system: ContentBlockText[], messages: Message[])
       // Multimodal content array when images are present; plain string otherwise.
       const content = hasImage ? parts : parts.map((p) => p.text).join("\n");
       out.push({ role: "user", content });
+    }
+
+    // Deliver any tool_result screenshot(s) as a trailing user image message so
+    // the vision model sees the current page — parity with Bedrock/Anthropic,
+    // which can carry the image inside the tool_result itself.
+    if (toolResultImages.length > 0) {
+      out.push({
+        role: "user",
+        content: [{ type: "text", text: "Current page screenshot:" }, ...toolResultImages],
+      });
     }
   }
 

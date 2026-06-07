@@ -120,24 +120,40 @@ export async function runAgentLoop(cdp, opts) {
         }
         else {
             const last = messages[messages.length - 1];
-            const snapText = perceptionContent.find((b) => b.type === "text")?.text ?? "";
+            const pcBlocks = Array.isArray(perceptionContent) ? perceptionContent : [];
+            const snapText = pcBlocks.find((b) => b.type === "text")?.text ??
+                (typeof perceptionContent === "string" ? perceptionContent : "");
+            // The live set-of-marks screenshot for THIS step (null when vision is off).
+            const snapImage = pcBlocks.find((b) => b.type === "image") ?? null;
             if (last?.role === "user" &&
                 Array.isArray(last.content) &&
                 last.content.length >= 1 &&
                 last.content.every((b) => b.type === "tool_result")) {
-                // Embed snapshot inside the LAST tool_result's content — keeps the user
-                // message pure tool_result (Bedrock rule 2) and avoids consecutive user
-                // turns (rule 1). Multiple tool_results (deferred extras) are preserved.
+                // Fold the fresh snapshot INTO the last tool_result. Bedrock rule 2 says a
+                // user message containing a tool_result must contain ONLY tool_result
+                // blocks — but a tool_result's OWN content may be an array of text+image
+                // blocks. So the live screenshot rides inside the tool_result: the model
+                // gets fresh vision every step without breaking the user/assistant
+                // alternation (rule 1) or the pure-tool_result rule (rule 2). Multiple
+                // tool_results (deferred extras) are preserved.
                 const blocks = last.content;
                 const lastTr = blocks[blocks.length - 1];
-                const existing = typeof lastTr.content === "string" ? lastTr.content : "";
+                const existing = typeof lastTr.content === "string"
+                    ? lastTr.content
+                    : Array.isArray(lastTr.content)
+                        ? lastTr.content.filter((c) => c.type === "text").map((c) => c.text).join("\n")
+                        : "";
+                const combinedText = existing + (snapText ? `\n\n${snapText}` : "");
+                const newContent = snapImage
+                    ? [{ type: "text", text: combinedText || "(empty)" }, snapImage]
+                    : combinedText;
                 messages = [
                     ...messages.slice(0, -1),
                     {
                         role: "user",
                         content: [
                             ...blocks.slice(0, -1),
-                            { ...lastTr, content: existing + (snapText ? `\n\n${snapText}` : "") },
+                            { ...lastTr, content: newContent },
                         ],
                     },
                 ];
@@ -367,9 +383,11 @@ async function dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVer
         }
         case "resolve_profile_value": {
             const intent = String(input.intent ?? "");
-            const value = resolveValue(intent, profile);
+            const index = Number.isInteger(input.index) && Number(input.index) > 0 ? Number(input.index) : 0;
+            const value = resolveValue(intent, profile, index);
+            const label = index > 0 ? `${intent}[${index}]` : intent;
             return {
-                toolResultText: value ? `Value for ${intent}: "${value}"` : `No profile value for intent "${intent}"`,
+                toolResultText: value ? `Value for ${label}: "${value}"` : `No profile value for intent "${label}"`,
                 ok: true,
             };
         }

@@ -112,7 +112,9 @@ export const AGENT_TOOLS = [
     {
         name: "resolve_profile_value",
         description: "Look up the applicant's profile value for a field intent (e.g. 'firstName', 'email', 'city'). " +
-            "Always call this before fill() — never guess values.",
+            "Always call this before fill() — never guess values. " +
+            "For multi-entry sections, call 'workHistoryCount' / 'educationCount' first to learn how many entries exist, " +
+            "then pass `index` (0 = most recent, 1, 2, …) to read each additional Work Experience / Education entry.",
         input_schema: {
             type: "object",
             properties: {
@@ -120,6 +122,11 @@ export const AGENT_TOOLS = [
                     type: "string",
                     enum: ALL_INTENTS,
                     description: "The semantic intent of the field",
+                },
+                index: {
+                    type: "integer",
+                    description: "Which entry to read for list-backed sections (Work Experience, Education). " +
+                        "0 = first/most-recent (default). Use 1, 2, … for additional entries.",
                 },
             },
             required: ["intent"],

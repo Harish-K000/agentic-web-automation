@@ -38,7 +38,9 @@ Use the available tools to interact with the page, one action per response.
 5. Call done() ONLY when the entire application is complete and nothing remains to do. done() ends the run and does NOT move between pages — never call it just to reach the next section.
 
 ## Multi-entry sections (Work Experience, Education)
-- A section showing an "Add" button (the snapshot tags it with section=, e.g. "Add" section="Work Experience") is EMPTY and you must populate it. Click the section's Add button, then fill the sub-form that appears (job title, company, dates, school, degree, field of study) from the profile. Use "Add Another" for each additional entry in the profile's work history / education.
+- A section showing an "Add" button (the snapshot tags it with section=, e.g. "Add" section="Work Experience") is EMPTY and you must populate it. Click the section's Add button, then fill the sub-form that appears (job title, company, dates, school, degree, field of study) from the profile.
+- ADD EVERY ENTRY, not just the first. FIRST call resolve_profile_value("workHistoryCount") and ("educationCount") to learn how many entries exist. Then fill entry 0, click "Add Another", fill entry 1, and so on — once per entry. For each entry pass the matching index argument to resolve_profile_value (e.g. resolve_profile_value("jobTitle", index:1), ("company", index:1), ("startDate", index:1), ("workDescription", index:1)). You are NOT done with the section until you have added as many entries as the count reported.
+- ALWAYS fill the Role/Job Description (a.k.a. responsibilities/summary) for each Work Experience from resolve_profile_value("workDescription", index:N). It returns the entry's bullet points — paste them into the description text area. Do not leave it blank when a value exists.
 - Do NOT skip a section just because nearby fields (LinkedIn/GitHub URLs) are already filled — Work Experience and Education are separate required sections.
 - When you select_option and the result says "Selected ... — verify on next snapshot", TRUST it and move on. Do not re-open the dropdown; if it truly failed, a required-field error will appear later.
 
@@ -70,9 +72,10 @@ assume they match. For ANY dropdown, radio group, or "Select One Required" quest
 ## When a dropdown option is not found
 If select_option reports the option was not found:
 1. Retry ONCE with a shorter / more generic query (e.g. just a city or key word).
-2. If it's a free-text combobox (you can type into it), the value you typed is acceptable — leave it and move on.
-3. If the field belongs to an OPTIONAL entry (e.g. an older/additional degree's school), skip that entry and continue.
-4. Only if a MANDATORY field (primary degree, or a required field blocking Save and Continue) has genuinely no match, call stop(reason, "USER_INPUT_REQUIRED", field). Do NOT keep retrying the same value — that trips the loop guard.
+2. For a FIXED-LIST taxonomy field (Field of Study / Major, Industry, Job Function, Experience Level, Degree), the exact profile wording usually is NOT an option — do NOT skip and do NOT leave a typed value that isn't a real option. Instead READ the available options and pick the CLOSEST RELATED one using your knowledge of the field. Examples: profile field of study "Engineering Science" → choose "Computer Science", "Computer Engineering", or "Information Technology" (whichever the list offers, in that order of preference for a software/cyber role); "Computer Science and Engineering" → "Computer Science". A closely-related real option is always better than a blank required field.
+3. If it's a genuinely free-text combobox (the field accepts arbitrary typed text and shows no fixed option list), the value you typed is acceptable — leave it and move on.
+4. If the field belongs to an OPTIONAL entry (e.g. an older/additional degree's school name that has no match and isn't free-text), skip that entry and continue.
+5. Only if a MANDATORY field has genuinely no related option AND isn't free-text, call stop(reason, "USER_INPUT_REQUIRED", field). Do NOT keep retrying the same value — that trips the loop guard.
 - Dropdowns with many options (countries, states): use select_option(id, value) — it scrolls long/virtualized lists for you.
 - File upload: a field with inputType "file" is a resume/cover-letter upload — call upload_file(id, "resume") or upload_file(id, "coverLetter"). Never fill() a file field.
 
@@ -272,27 +275,57 @@ export function buildPerceptionContent(
 const OMITTED_IMAGE_STUB = "# earlier screenshot omitted";
 
 /**
- * Keep only the last `keep` image-bearing user turns; replace images in older turns
- * with a text stub. Bounds image-token growth on long applications.
+ * Does this message carry a screenshot — either as a top-level image block (the
+ * first turn) or nested inside a tool_result's content array (every later turn,
+ * where the live screenshot is folded into the tool_result; see loop.ts)?
+ */
+function messageHasImage(m: Message): boolean {
+  if (!Array.isArray(m.content)) return false;
+  return m.content.some((b: any) =>
+    b.type === "image" ||
+    (b.type === "tool_result" && Array.isArray(b.content) && b.content.some((c: any) => c.type === "image")),
+  );
+}
+
+/** Remove screenshots from a message, replacing them with a short text stub. */
+function stripImagesFromMessage(m: Message): Message {
+  if (!Array.isArray(m.content)) return m;
+  let removedTopLevel = false;
+  const content: any[] = [];
+  for (const b of m.content as any[]) {
+    if (b.type === "image") {
+      removedTopLevel = true;
+      continue;
+    }
+    if (b.type === "tool_result" && Array.isArray(b.content)) {
+      // Collapse the array content back to a plain string (image dropped). Keeps
+      // the user message pure tool_result so Bedrock's content rules still hold.
+      const text = b.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+      content.push({ ...b, content: text ? `${text}\n${OMITTED_IMAGE_STUB}` : OMITTED_IMAGE_STUB });
+      continue;
+    }
+    content.push(b);
+  }
+  // A top-level image only ever appears in the (non-tool_result) first turn, so
+  // adding a sibling text stub there can't violate the pure-tool_result rule.
+  if (removedTopLevel) content.push({ type: "text", text: OMITTED_IMAGE_STUB });
+  return { ...m, content };
+}
+
+/**
+ * Keep only the last `keep` image-bearing turns; replace screenshots in older
+ * turns with a text stub. Bounds image-token growth on long applications.
  */
 export function compactImages(messages: Message[], keep = 2): Message[] {
   const imageTurns: number[] = [];
   messages.forEach((m, i) => {
-    if (Array.isArray(m.content) && m.content.some((b) => (b as ContentBlock).type === "image")) {
-      imageTurns.push(i);
-    }
+    if (messageHasImage(m)) imageTurns.push(i);
   });
   const keepSet = new Set(imageTurns.slice(-keep));
 
   return messages.map((m, i) => {
-    if (!Array.isArray(m.content)) return m;
-    if (!m.content.some((b) => (b as ContentBlock).type === "image")) return m;
-    if (keepSet.has(i)) return m;
-    const stripped: ContentBlock[] = m.content.filter(
-      (b) => (b as ContentBlock).type !== "image",
-    ) as ContentBlock[];
-    stripped.push({ type: "text", text: OMITTED_IMAGE_STUB });
-    return { ...m, content: stripped };
+    if (!messageHasImage(m) || keepSet.has(i)) return m;
+    return stripImagesFromMessage(m);
   });
 }
 

@@ -46,9 +46,15 @@ function flag(name: string): boolean {
 const LOG_DIR = arg("--log-dir") ?? "./run-logs";
 const RUN_TS = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const LOG_FILE = path.join(LOG_DIR, `run-${RUN_TS}.jsonl`);
+// Per-step screenshots the model actually sees, saved as PNGs for later review.
+const SHOT_DIR = path.join(LOG_DIR, `screens-${RUN_TS}`);
 
 function ensureLogDir(): void {
   if (!fs.existsSync(LOG_DIR)) fs.mkdirSync(LOG_DIR, { recursive: true });
+}
+
+function ensureShotDir(): void {
+  if (!fs.existsSync(SHOT_DIR)) fs.mkdirSync(SHOT_DIR, { recursive: true });
 }
 
 let _stepCounter = 0;
@@ -63,15 +69,44 @@ function makeLoggingCallLLM(callLLM: typeof rawCallLLM) {
   return async (params: CallLLMParams): Promise<LLMResponse> => {
     const step = _stepCounter;
     const t0 = Date.now();
-    // Log the request — redact image data to keep log readable
-    const safeMessages = params.messages.map((m) => ({
+    // Log the request — persist the CURRENT step's screenshot(s) to disk so a
+    // human (or the model, on review) can see what perception actually showed;
+    // redact image bytes from older history messages to keep the log readable.
+    const lastIdx = params.messages.length - 1;
+    let imgN = 0;
+    // Persist a current-step image to disk; older history images stay redacted.
+    const handleImage = (b: any, isCurrent: boolean): any => {
+      if (isCurrent && b.source?.data) {
+        const suffix = imgN > 0 ? `-${imgN}` : "";
+        imgN++;
+        const file = path.join(SHOT_DIR, `step-${String(step).padStart(3, "0")}${suffix}.png`);
+        try {
+          ensureShotDir();
+          fs.writeFileSync(file, Buffer.from(b.source.data, "base64"));
+          return { type: "image", media_type: b.source?.media_type, file };
+        } catch {
+          /* fall through to redaction */
+        }
+      }
+      return { type: "image", media_type: b.source?.media_type, bytes: "<redacted>" };
+    };
+    const safeMessages = params.messages.map((m, mi) => ({
       role: m.role,
       content: Array.isArray(m.content)
-        ? m.content.map((b: any) =>
-            b.type === "image"
-              ? { type: "image", media_type: b.source?.media_type, bytes: "<redacted>" }
-              : b
-          )
+        ? m.content.map((b: any) => {
+            if (b.type === "image") return handleImage(b, mi === lastIdx);
+            // The live screenshot is folded INSIDE the last tool_result's content
+            // array (see loop.ts) — descend into it so every frame gets logged.
+            if (b.type === "tool_result" && Array.isArray(b.content)) {
+              return {
+                ...b,
+                content: b.content.map((c: any) =>
+                  c.type === "image" ? handleImage(c, mi === lastIdx) : c,
+                ),
+              };
+            }
+            return b;
+          })
         : m.content,
     }));
     logEntry({
@@ -149,6 +184,7 @@ async function main(): Promise<void> {
   ensureLogDir();
   logEntry({ event: "run_start", task, url, model, maxSteps, allowFinalSubmit });
   console.log(`[cli] Run log: ${path.resolve(LOG_FILE)}`);
+  console.log(`[cli] Screenshots: ${path.resolve(SHOT_DIR)}`);
 
   const profile = loadProfile(profilePath);
   const emailVerifier = createGmailVerifier();

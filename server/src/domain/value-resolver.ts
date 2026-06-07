@@ -16,6 +16,7 @@ export type FieldIntent =
   | "school" | "schoolAliases" | "degree" | "fieldOfStudy" | "graduationDate"
   | "company" | "jobTitle" | "startDate" | "endDate"
   | "currentlyWorking" | "workDescription"
+  | "workHistoryCount" | "educationCount"
   | "workAuthStatus" | "requireSponsorship" | "legallyAuthorized" | "visaType"
   | "veteranStatus" | "disabilityStatus" | "gender" | "ethnicity"
   | "other";
@@ -53,7 +54,9 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   startDate: ["workHistory.0.startDate", "startDate"],
   endDate: ["workHistory.0.endDate", "endDate"],
   currentlyWorking: ["workHistory.0.current", "currentlyWorking"],
-  workDescription: ["workHistory.0.description", "workDescription"],
+  // Descriptions live under different keys across profiles — bullets is the
+  // common one. Joined into a paragraph by resolveValue (newline-separated).
+  workDescription: ["workHistory.0.description", "workHistory.0.summary", "workHistory.0.bullets", "workHistory.0.responsibilities", "workDescription"],
   workAuthStatus: ["authorization.authorizedInUS", "workAuthStatus", "authorized"],
   requireSponsorship: ["authorization.requiresSponsorship", "requireSponsorship"],
   legallyAuthorized: ["authorization.authorizedInUS", "legallyAuthorized"],
@@ -62,24 +65,49 @@ const INTENT_KEYS: Record<FieldIntent, string[]> = {
   disabilityStatus: ["diversity.disability", "disabilityStatus"],
   gender: ["diversity.gender", "gender"],
   ethnicity: ["diversity.race", "ethnicity", "race"],
+  // Handled specially in resolveValue (array length, not a key lookup).
+  workHistoryCount: [],
+  educationCount: [],
   other: [],
 };
 
 export function resolveValue(
   intent: FieldIntent | string,
   profile: Record<string, unknown>,
+  index = 0,
 ): string | undefined {
-  const keys = INTENT_KEYS[intent as FieldIntent] ?? [];
+  // Count intents: how many entries a list-backed section has, so the agent
+  // knows how many "Add Another" rounds to perform.
+  if (intent === "workHistoryCount") return arrayLength(profile, "workHistory");
+  if (intent === "educationCount") return arrayLength(profile, "education");
+
+  let keys = INTENT_KEYS[intent as FieldIntent] ?? [];
+  if (index > 0) {
+    // Re-target list-backed intents (Work Experience / Education) at the Nth
+    // entry. Flat fallbacks like "company" are dropped — they'd wrongly return
+    // the first entry's value for every index.
+    keys = keys
+      .filter((k) => /^(workHistory|education)\.0\./.test(k))
+      .map((k) => k.replace(/^(workHistory|education)\.0\./, `$1.${index}.`));
+  }
   for (const key of keys) {
     const v = lookup(profile, key);
     if (Array.isArray(v)) {
-      const joined = v.map((x) => String(x).trim()).filter(Boolean).join(", ");
+      // Bullets read best as a multi-line description; other lists stay comma-joined.
+      const sep = /\.bullets$/.test(key) ? "\n" : ", ";
+      const joined = v.map((x) => String(x).trim()).filter(Boolean).join(sep);
       if (joined !== "") return joined;
       continue;
     }
     if (v != null && String(v).trim() !== "") return String(v);
   }
   return undefined;
+}
+
+/** Length of a top-level profile array as a string ("0" when absent). */
+function arrayLength(profile: Record<string, unknown>, key: string): string {
+  const v = lookup(profile, key);
+  return Array.isArray(v) ? String(v.length) : "0";
 }
 
 export function resolveYesNo(value: string | undefined): "yes" | "no" | undefined {
