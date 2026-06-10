@@ -1,12 +1,12 @@
 {
-  "name": "job-auto-apply-local-runner",
-  "version": "2.3.1",
-  "description": "Local browser runner for job application automation",
+  "name": "job-auto-apply",
+  "version": "1.0.0",
+  "description": "Agentic local browser runner that fills job applications via CDP + an LLM tool-call loop",
   "license": "PolyForm-Noncommercial-1.0.0",
-  "author": "hanzili",
+  "author": "Akash Sureshkumar (https://github.com/akashvignesh)",
   "repository": {
     "type": "git",
-    "url": "https://github.com/hanzili/hanzi-browse.git"
+    "url": "https://github.com/akashvignesh/job-auto-apply.git"
   },
   "type": "module",
   "bin": {
@@ -25,18 +25,16 @@
   "dependencies": {
     "@anthropic-ai/sdk": "^0.54.0",
     "@aws-sdk/client-bedrock-runtime": "^3.1057.0",
-    "@types/ws": "^8.18.1",
     "imapflow": "^1.3.4",
-    "jsonrepair": "^3.6.0",
     "mailparser": "^3.9.9",
     "playwright-core": "^1.60.0",
     "undici": "^7.24.5",
-    "ws": "^8.21.0",
-    "zod": "^3.25.76"
+    "ws": "^8.21.0"
   },
   "devDependencies": {
     "@types/mailparser": "^3.4.6",
     "@types/node": "^20.11.0",
+    "@types/ws": "^8.18.1",
     "typescript": "^5.3.0",
     "vitest": "^4.1.1"
   },
@@ -45,9 +43,10 @@
   },
   "keywords": [
     "job-application",
-    "local-runner",
     "browser-automation",
-    "playwright",
+    "agent",
+    "llm",
+    "cdp",
     "workday"
   ]
 }

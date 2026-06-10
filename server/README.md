@@ -1,6 +1,24 @@
-# Job Auto Apply Local Runner
+# Job Auto Apply — Local Runner
 
-Local browser automation for job application flows. The runner attaches to an existing Chrome session through the Chrome DevTools Protocol and drives ATS pages with deterministic recipes, Playwright/CDP tools, and optional LLM discovery/repair.
+Agentic browser automation for job applications. The runner attaches to a real Chrome session over the Chrome DevTools Protocol (CDP) and runs a single LLM tool-call loop: snapshot the page → the model picks one action → dispatch → verify → repeat. The LLM never sees a CSS selector; it addresses elements by the numeric ids the snapshot emits.
+
+## Architecture
+
+```
+src/
+  cli.ts          # single entry point + JSONL/tool-trace/screenshot run logging
+  agent/          # the ONE agentic loop: prompts, tool schemas, loop-guard,
+                  # fill/navigation verification, per-page action cache
+  perception/     # CDP snapshot (indexed element list) + set-of-marks screenshots
+  action/         # fill / click / select / scroll / press_key / upload via CDP
+  browser/        # CDP attach + readiness/settle helpers
+  domain/         # deterministic, no-LLM logic: profile value resolver,
+                  # safety policy (sensitive fields, final-submit gate),
+                  # Gmail IMAP verification (OTP / magic links)
+  llm/            # provider clients (Bedrock, Ollama, NVIDIA) behind one callLLM
+```
+
+Safety gates run **before** dispatch: sensitive fields (SSN, payment, DOB, CAPTCHA) and final-submit buttons are blocked unless explicitly permitted. A loop-guard stops repeated failing actions; a per-page-fingerprint cache replays known pages without LLM calls.
 
 ## Setup
 
@@ -9,29 +27,45 @@ npm install
 npm run build
 ```
 
-Start Chrome with remote debugging enabled:
+Start Chrome with remote debugging:
 
 ```powershell
-chrome.exe --remote-debugging-port=9222 --user-data-dir="D:\Code\Git\job_apply\chrome-local-agent"
+chrome.exe --remote-debugging-port=9222 --user-data-dir="<some-empty-dir>"
 ```
 
-Put applicant data in `profile/profile.json`. Resume and cover-letter paths should also be under `profile/`.
+Copy `../profile/profile.example.json` to `../profile/profile.json` and fill in real applicant data (it is gitignored — never commit it). Resume / cover-letter paths in the profile should also live under `profile/`.
+
+Configure the LLM provider by copying `../models.properties.example` to `models.properties`.
+
+Optional — email verification (OTP codes / magic links) during sign-up flows:
+
+```
+GMAIL_IMAP_USER=you@gmail.com
+GMAIL_IMAP_APP_PASSWORD=<gmail app password>
+```
 
 ## Run
 
 ```bash
-npm run local -- --task "Apply to this job using my profile" --url "https://example.com/job"
+node dist/cli.js --task "Apply to this job using my profile" --url "https://example.com/job"
 ```
 
-Useful options:
+Options:
 
-- `--mode auto|discover|recipe|repair|explore|orchestrator|autopilot`
-- `--engine cdp|playwright`
-- `--profile ./profile/profile.json`
-- `--recipes ./.local-agent/recipes`
-- `--runs-dir ./runs/local-agent`
-- `--debug-port 9222`
-- `--max-steps 80`
+| Flag | Default | Meaning |
+|---|---|---|
+| `--task` | (required) | Natural-language task for the agent |
+| `--url` | — | Starting URL |
+| `--profile` | `./profile/profile.json` | Applicant profile JSON |
+| `--model` | from `models.properties` | Override the model id |
+| `--max-steps` | `60` | Step budget |
+| `--debug-port` | `9222` | Chrome remote-debugging port |
+| `--allow-final-submit` | off | Permit clicking the final Submit button |
+| `--no-cache` | off | Disable per-page action cache (read + write) |
+| `--log-dir` | `./run-logs` | Where JSONL logs / tool traces / screenshots go |
+| `--verbose` | off | Print step events to stdout |
+
+Every run writes three artifacts to the log dir: a JSONL of all LLM requests/responses, a human-readable tool trace (exactly what each tool did and what the model saw next), and per-step set-of-marks screenshots.
 
 ## Test
 
@@ -39,13 +73,4 @@ Useful options:
 npm test
 ```
 
-Some browser-gated tests skip automatically when no launchable local browser is available.
-
-## Kept Architecture
-
-- `src/local-runner` - CLI, mode router, recipe execution, Playwright/CDP browser adapters, workspace logging.
-- `src/browser-agent` - deterministic form orchestrator, Workday/generic adapters, active-page perception, recipe store.
-- `src/llm` - LLM provider clients used by discovery, repair, and optional legacy mode.
-- `src/agent` - legacy LLM loop used only by `--legacy-llm-runner`.
-
-All extension, MCP relay, managed API, dashboard, SDK, and marketing/demo files were intentionally removed from this cleanup scope.
+Browser-gated tests skip automatically when no launchable local browser is available.
