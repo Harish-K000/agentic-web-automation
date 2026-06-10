@@ -44,6 +44,7 @@ import {
   buildInitialMessages,
   appendAssistantTurn,
   appendToolResult,
+  mergePerceptionIntoHistory,
   requiredFieldSummary,
   visionEnabled,
   buildPerceptionContent,
@@ -188,70 +189,9 @@ export async function runAgentLoop(
     pendingNudge = "";
     const perceptionContent = buildPerceptionContent(turnText, screenshot);
 
-    // Rebuild messages with the fresh snapshot as the last user turn.
-    //
-    // Bedrock Converse has two strict rules:
-    //   1. Messages must strictly alternate user / assistant.
-    //   2. A user message that contains a tool_result block MUST contain ONLY
-    //      tool_result blocks (no mixing with text/image).
-    //
-    // After appendToolResult, the last message is always user([tool_result]).
-    // Adding a fresh snapshot as a new user turn violates rule 1.
-    // Adding it as a sibling text block in the same message violates rule 2.
-    //
-    // Solution: embed the snapshot TEXT inside the tool_result's content string
-    // so the user message stays pure tool_result-only.  Semantically this means
-    // "here is the result of your action, and here is the current page state."
-    if (isFirstTurn) {
-      messages = [{ role: "user", content: perceptionContent }];
-    } else {
-      const last = messages[messages.length - 1];
-      const pcBlocks = Array.isArray(perceptionContent) ? (perceptionContent as any[]) : [];
-      const snapText =
-        pcBlocks.find((b: any) => b.type === "text")?.text ??
-        (typeof perceptionContent === "string" ? perceptionContent : "");
-      // The live set-of-marks screenshot for THIS step (null when vision is off).
-      const snapImage = pcBlocks.find((b: any) => b.type === "image") ?? null;
-      if (
-        last?.role === "user" &&
-        Array.isArray(last.content) &&
-        (last.content as any[]).length >= 1 &&
-        (last.content as any[]).every((b: any) => b.type === "tool_result")
-      ) {
-        // Fold the fresh snapshot INTO the last tool_result. Bedrock rule 2 says a
-        // user message containing a tool_result must contain ONLY tool_result
-        // blocks — but a tool_result's OWN content may be an array of text+image
-        // blocks. So the live screenshot rides inside the tool_result: the model
-        // gets fresh vision every step without breaking the user/assistant
-        // alternation (rule 1) or the pure-tool_result rule (rule 2). Multiple
-        // tool_results (deferred extras) are preserved.
-        const blocks = last.content as any[];
-        const lastTr = blocks[blocks.length - 1];
-        const existing =
-          typeof lastTr.content === "string"
-            ? lastTr.content
-            : Array.isArray(lastTr.content)
-              ? lastTr.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n")
-              : "";
-        const combinedText = existing + (snapText ? `\n\n${snapText}` : "");
-        const newContent = snapImage
-          ? [{ type: "text", text: combinedText || "(empty)" }, snapImage]
-          : combinedText;
-        messages = [
-          ...messages.slice(0, -1),
-          {
-            role: "user" as const,
-            content: [
-              ...blocks.slice(0, -1),
-              { ...lastTr, content: newContent },
-            ],
-          },
-        ];
-      } else {
-        // Not a tool_result turn (e.g. first step after a plain text assistant reply).
-        messages = [...messages, { role: "user", content: perceptionContent }];
-      }
-    }
+    // Merge the fresh snapshot (+ screenshot) into the history, folding it into
+    // the last tool_result so Bedrock's strict message rules hold (see prompts.ts).
+    messages = mergePerceptionIntoHistory(messages, perceptionContent, isFirstTurn);
     // Bound image-token growth: keep only the 2 most recent screenshots.
     if (visionActive) messages = compactImages(messages, 2);
     // Bound text growth: strip stale page snapshots from old tool_result turns
@@ -259,16 +199,14 @@ export async function runAgentLoop(
     // run instead of climbing to ~90k+ by step 80.
     messages = compactHistory(messages, 8);
 
-    // Single generic tool set everywhere — no domain-specific branching.
-    const activeTools = AGENT_TOOLS;
-
     let llmResponse: Awaited<ReturnType<LLMCallFn>>;
     try {
       llmCalls++;
       llmResponse = await callLLMWithRetry(callLLM, {
         messages,
         system: buildSystemPrompt(),
-        tools: activeTools,
+        // Single generic tool set everywhere — no domain-specific branching.
+        tools: AGENT_TOOLS,
         model: opts.model ?? defaultModel,
         signal,
       });
@@ -662,8 +600,8 @@ function saveCache(cache: ActCache, key: string, url: string, actions: LoopActio
   cache.set(key, { key, actions: [...actions], url, updatedAt: new Date().toISOString() });
 }
 
-function emit(onStep: StepEvent["type"] extends string ? ((e: StepEvent) => void) | undefined : never, evt: StepEvent): void {
-  try { (onStep as any)?.(evt); } catch { /* non-fatal */ }
+function emit(onStep: ((e: StepEvent) => void) | undefined, evt: StepEvent): void {
+  try { onStep?.(evt); } catch { /* non-fatal */ }
 }
 
 /**

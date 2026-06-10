@@ -63,17 +63,17 @@ assume they match. For ANY dropdown, radio group, or "Select One Required" quest
 
 ## Special fields
 - Search / typeahead fields (school, company, location, degree): fill(id, query), then press_key(id, "Enter"), then read_state with wait_ms ~2000 so the results load, then select_option(id, value) to pick the match.
-- Type a SHORT, distinctive part of the value, not the full formal name — e.g. "Buffalo" matches far more reliably than "University at Buffalo (SUNY)". select_option's value can still be the fuller label; the matcher is tolerant.
-- School / company names differ across sites (e.g. "SUNY Buffalo", "University at Buffalo", "State University of New York at Buffalo" are the SAME school). After filtering, READ the actual options (read_state) and pick the one that matches the applicant by ANY of its known names — call resolve_profile_value("schoolAliases") to get the alias list. Then call select_option with the EXACT label shown in the dropdown (an exact label always matches). Do NOT pick a similarly-named but different institution (e.g. "Buffalo State College" is NOT "University at Buffalo").
+- Type a SHORT, distinctive part of the value, not the full formal name — a single distinctive word (e.g. the city or key word in the school's name) matches far more reliably than the full official title. select_option's value can still be the fuller label; the matcher is tolerant.
+- School / company names differ across sites (the same school may be listed under several naming variants — abbreviation, "University of X", "X University"). After filtering, READ the actual options (read_state) and pick the one that matches the applicant by ANY of its known names — call resolve_profile_value("schoolAliases") to get the alias list. Then call select_option with the EXACT label shown in the dropdown (an exact label always matches). Do NOT pick a similarly-named but DIFFERENT institution just because it shares a word with the applicant's school.
 
 ## Education priority
-- The MOST RECENT / highest degree (the first education entry in the profile — the applicant's Master's) is MANDATORY. Always complete it.
+- The MOST RECENT / highest degree (the first education entry in the profile) is MANDATORY. Always complete it.
 - Older / additional degrees are OPTIONAL. If an older degree's school is not in the dropdown and cannot be typed as free text, SKIP that entry (don't add it, or delete the blank one) and continue. Never stop the whole application because an optional older degree's school is missing.
 
 ## When a dropdown option is not found
 If select_option reports the option was not found:
 1. Retry ONCE with a shorter / more generic query (e.g. just a city or key word).
-2. For a FIXED-LIST taxonomy field (Field of Study / Major, Industry, Job Function, Experience Level, Degree), the exact profile wording usually is NOT an option — do NOT skip and do NOT leave a typed value that isn't a real option. Instead READ the available options and pick the CLOSEST RELATED one using your knowledge of the field. Examples: profile field of study "Engineering Science" → choose "Computer Science", "Computer Engineering", or "Information Technology" (whichever the list offers, in that order of preference for a software/cyber role); "Computer Science and Engineering" → "Computer Science". A closely-related real option is always better than a blank required field.
+2. For a FIXED-LIST taxonomy field (Field of Study / Major, Industry, Job Function, Experience Level, Degree), the exact profile wording usually is NOT an option — do NOT skip and do NOT leave a typed value that isn't a real option. Instead READ the available options and pick the CLOSEST RELATED one using your knowledge of the field (e.g. a niche or combined major maps to the nearest mainstream discipline the list offers, chosen to fit the role being applied for). A closely-related real option is always better than a blank required field.
 3. If it's a genuinely free-text combobox (the field accepts arbitrary typed text and shows no fixed option list), the value you typed is acceptable — leave it and move on.
 4. If the field belongs to an OPTIONAL entry (e.g. an older/additional degree's school name that has no match and isn't free-text), skip that entry and continue.
 5. Only if a MANDATORY field has genuinely no related option AND isn't free-text, call stop(reason, "USER_INPUT_REQUIRED", field). Do NOT keep retrying the same value — that trips the loop guard.
@@ -377,6 +377,75 @@ export function appendToolResult(
 
 export function appendAssistantTurn(messages: Message[], content: any[]): Message[] {
   return [...messages, { role: "assistant", content }];
+}
+
+/**
+ * Merge the fresh perception turn (snapshot text + optional screenshot) into
+ * the message history.
+ *
+ * Bedrock Converse has two strict rules:
+ *   1. Messages must strictly alternate user / assistant.
+ *   2. A user message that contains a tool_result block MUST contain ONLY
+ *      tool_result blocks (no mixing with text/image).
+ *
+ * After appendToolResult, the last message is always user([tool_result]).
+ * Adding a fresh snapshot as a new user turn violates rule 1; adding it as a
+ * sibling text block in the same message violates rule 2.
+ *
+ * Solution: fold the snapshot INTO the last tool_result. A tool_result's OWN
+ * content may be an array of text+image blocks, so the live set-of-marks
+ * screenshot rides inside it — the model gets fresh perception every step
+ * without breaking either rule. Multiple tool_results (deferred extras) are
+ * preserved. Semantically this means "here is the result of your action, and
+ * here is the current page state."
+ */
+export function mergePerceptionIntoHistory(
+  messages: Message[],
+  perceptionContent: string | ContentBlock[],
+  isFirstTurn: boolean,
+): Message[] {
+  if (isFirstTurn) {
+    return [{ role: "user", content: perceptionContent }];
+  }
+
+  const last = messages[messages.length - 1];
+  const pcBlocks = Array.isArray(perceptionContent) ? (perceptionContent as any[]) : [];
+  const snapText =
+    pcBlocks.find((b: any) => b.type === "text")?.text ??
+    (typeof perceptionContent === "string" ? perceptionContent : "");
+  // The live set-of-marks screenshot for THIS step (null when vision is off).
+  const snapImage = pcBlocks.find((b: any) => b.type === "image") ?? null;
+
+  const lastIsPureToolResult =
+    last?.role === "user" &&
+    Array.isArray(last.content) &&
+    (last.content as any[]).length >= 1 &&
+    (last.content as any[]).every((b: any) => b.type === "tool_result");
+
+  if (!lastIsPureToolResult) {
+    // Not a tool_result turn (e.g. first step after a plain text assistant reply).
+    return [...messages, { role: "user", content: perceptionContent }];
+  }
+
+  const blocks = last.content as any[];
+  const lastTr = blocks[blocks.length - 1];
+  const existing =
+    typeof lastTr.content === "string"
+      ? lastTr.content
+      : Array.isArray(lastTr.content)
+        ? lastTr.content.filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n")
+        : "";
+  const combinedText = existing + (snapText ? `\n\n${snapText}` : "");
+  const newContent = snapImage
+    ? [{ type: "text", text: combinedText || "(empty)" }, snapImage]
+    : combinedText;
+  return [
+    ...messages.slice(0, -1),
+    {
+      role: "user" as const,
+      content: [...blocks.slice(0, -1), { ...lastTr, content: newContent }],
+    },
+  ];
 }
 
 /**

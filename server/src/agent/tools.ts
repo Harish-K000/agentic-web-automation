@@ -198,6 +198,3 @@ export const AGENT_TOOLS: Tool[] = [
     },
   },
 ];
-
-/** All tools the LLM sees — one generic set for every ATS. */
-export const ALL_TOOLS: Tool[] = [...AGENT_TOOLS];
