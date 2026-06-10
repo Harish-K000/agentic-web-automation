@@ -49,6 +49,10 @@ npm-debug.log*
 # Build artifacts
 dist/
 server/dist/
+*.tsbuildinfo
+
+# Ad-hoc run output
+*.out
 
 # Local runner state
 runs/
