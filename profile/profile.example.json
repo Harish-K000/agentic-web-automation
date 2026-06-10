@@ -1,0 +1,124 @@
+{
+  "personal": {
+    "firstName": "Jane",
+    "middleName": "",
+    "lastName": "Doe",
+    "fullName": "Jane Doe",
+    "email": "jane.doe@example.com",
+    "phone": "(555) 555-0100",
+    "phoneType": "Mobile",
+    "address": "123 Main St",
+    "city": "Springfield",
+    "state": "Illinois",
+    "zip": "62701",
+    "country": "United States",
+    "linkedin": "https://www.linkedin.com/in/jane-doe/",
+    "github": "https://github.com/janedoe",
+    "website": ""
+  },
+  "credentials": {
+    "email": "jane.doe@example.com",
+    "password": "CHANGE_ME — account password used for ATS sign-in/sign-up. Never commit the real profile.json."
+  },
+  "files": {
+    "resume": "profile/resume.pdf",
+    "coverLetter": "profile/cover.pdf"
+  },
+  "skills": {
+    "languages": ["Java", "TypeScript", "Python"],
+    "frontend": ["React"],
+    "backend": ["Spring Boot", "Node.js"],
+    "databases": ["PostgreSQL"],
+    "cloud": ["AWS", "Docker"],
+    "practices": ["TDD", "Agile"]
+  },
+  "workHistory": [
+    {
+      "title": "Software Engineer",
+      "company": "Acme Corp",
+      "startDate": "Jan 2023",
+      "endDate": "Present",
+      "location": "Springfield, IL",
+      "stack": "Java, Spring Boot, React, PostgreSQL",
+      "bullets": [
+        "Built and shipped a customer-facing feature used by N users",
+        "Improved API latency by X% through query optimization"
+      ]
+    },
+    {
+      "title": "Software Engineer Intern",
+      "company": "Example Inc",
+      "startDate": "May 2022",
+      "endDate": "Dec 2022",
+      "location": "Remote",
+      "stack": "TypeScript, Node.js",
+      "bullets": [
+        "Delivered an internal tool that reduced manual processing time"
+      ]
+    }
+  ],
+  "education": [
+    {
+      "degree": "Master of Science",
+      "field": "Computer Science",
+      "school": "State University",
+      "aliases": ["State University", "State U", "SU"],
+      "startDate": "Aug 2021",
+      "endDate": "May 2023",
+      "location": "Springfield, IL",
+      "coursework": "Distributed Systems, Machine Learning, Algorithms"
+    },
+    {
+      "degree": "Bachelor of Science",
+      "field": "Computer Engineering",
+      "school": "City College",
+      "startDate": "Aug 2017",
+      "endDate": "May 2021",
+      "location": "Springfield, IL",
+      "coursework": "OOP, Data Structures, Operating Systems"
+    }
+  ],
+  "projects": [
+    {
+      "name": "Example Project",
+      "dates": "Jan–Mar 2023",
+      "description": "Short description of what it does and the measurable result.",
+      "stack": "Python, PostgreSQL, Docker"
+    }
+  ],
+  "authorization": {
+    "authorizedInUS": true,
+    "requiresSponsorship": false,
+    "visaType": ""
+  },
+  "standardAnswers": {
+    "willingToRelocate": true,
+    "over18": true,
+    "expectedSalary": "$100,000",
+    "previouslyEmployedHere": false,
+    "howDidYouHear": ["LinkedIn", "Job Board", "Online", "Other"],
+    "yearsOfExperience": "3",
+    "startDate": "Immediately"
+  },
+  "diversity": {
+    "gender": "Prefer not to say",
+    "race": "Prefer not to say",
+    "hispanicOrLatino": false,
+    "veteranStatus": "Not a protected veteran",
+    "disability": "Prefer not to say"
+  },
+  "dropdownKeywords": {
+    "Country": "United",
+    "State/Province": "Illinois",
+    "City": "Springfield",
+    "Degree/Education": "Master",
+    "School/University": "State",
+    "Field of Study": "Computer",
+    "Experience level": "3",
+    "Job source": "LinkedIn",
+    "Phone type": "Mobile",
+    "Sponsorship": "No",
+    "Authorization": "Yes"
+  },
+  "coverLetterTemplate": "I am a Software Engineer with N years of experience building scalable systems. I am excited about the [Role Title] opportunity at [Company Name] because it aligns with my experience in X and Y."
+}

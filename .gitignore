@@ -29,6 +29,8 @@ service-account*.json
 profile/resume.pdf
 profile/cover.pdf
 profile/cover.docx
+# Real profile contains PII + credentials — never commit (use profile.example.json)
+profile/profile.json
 # Profile copies with credentials — never commit
 server/profile/
 server/.cache/
