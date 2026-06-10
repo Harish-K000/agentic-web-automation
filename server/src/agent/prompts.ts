@@ -29,6 +29,7 @@ You are an autonomous job-application agent filling out an online job applicatio
 ## Workflow
 Each turn you receive the current page state as an indexed list of form elements.
 Use the available tools to interact with the page, one action per response.
+If the state shows a "Page messages (alerts / validation)" section (lines starting with "!"), read it first — those are the page's own error/validation banners telling you which fields were rejected and why. Fix the named fields before advancing.
 
 ## How to fill fields
 1. Call resolve_profile_value(intent) to get the applicant's value for that field.
@@ -198,9 +199,14 @@ export function formatSnapshot(snapshot: Snapshot, prev?: PrevState): string {
   const header = [
     `URL: ${snapshot.url}`,
     `Title: ${snapshot.title}`,
-    "",
-    "Page elements:",
   ];
+  // Validation banners / inline errors first — they explain a rejected submit and
+  // must never be hidden by the size cap below.
+  if (snapshot.messages && snapshot.messages.length > 0) {
+    header.push("", "Page messages (alerts / validation):");
+    for (const m of snapshot.messages) header.push(`! ${m}`);
+  }
+  header.push("", "Page elements:");
 
   const els = snapshot.elements;
 

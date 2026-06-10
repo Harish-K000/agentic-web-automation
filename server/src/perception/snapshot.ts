@@ -58,6 +58,13 @@ export interface Snapshot {
   url: string;
   title: string;
   elements: SnapshotElement[];
+  /**
+   * Page-level alert / status text (role=alert|status|alertdialog) — validation
+   * banners and inline error messages. These are NON-interactive, so they're not
+   * in `elements`; surfacing them tells the agent WHY a submit was rejected, not
+   * just that a field is `invalid`.
+   */
+  messages: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -66,6 +73,7 @@ export interface Snapshot {
 
 interface AXNode {
   nodeId: string;
+  childIds?: string[];
   backendDOMNodeId?: number;
   role?: { value?: string };
   name?: { value?: string };
@@ -82,6 +90,12 @@ const INTERACTIVE_ROLES = new Set([
   "menuitemcheckbox", "menuitemradio", "option", "searchbox", "slider",
   "spinbutton", "switch", "tab", "textbox", "treeitem",
 ]);
+
+/** Non-interactive roles whose accessible name carries validation/error text. */
+const MESSAGE_ROLES = new Set(["alert", "status", "alertdialog"]);
+/** Cap message collection so a chatty live-region page can't blow up the prompt. */
+const MAX_MESSAGES = 8;
+const MAX_MESSAGE_LEN = 240;
 
 // ---------------------------------------------------------------------------
 // Public API
@@ -167,9 +181,30 @@ export async function captureSnapshot(cdp: CdpLike, frameIds?: string[]): Promis
     });
   }
 
+  // Validation banners / inline errors: gather the text under every alert/status
+  // node (dedup, capped). These are non-interactive so they never reach the
+  // element list — but they're exactly the text that explains a rejected submit.
+  // A generic alert container has no computed accessible name; its text lives in
+  // descendant StaticText AX nodes, so we walk the subtree rather than read .name.
+  const byId = new Map<string, AXNode>();
+  for (const n of axNodes) byId.set(n.nodeId, n);
+  const messages: string[] = [];
+  const seenMsg = new Set<string>();
+  for (const ax of axNodes) {
+    if (ax.ignored) continue;
+    if (!MESSAGE_ROLES.has(ax.role?.value ?? "")) continue;
+    const text = axSubtreeText(ax, byId).replace(/\s+/g, " ").trim();
+    if (!text) continue;
+    const clipped = text.length > MAX_MESSAGE_LEN ? text.slice(0, MAX_MESSAGE_LEN) + "…" : text;
+    if (seenMsg.has(clipped)) continue;
+    seenMsg.add(clipped);
+    messages.push(clipped);
+    if (messages.length >= MAX_MESSAGES) break;
+  }
+
   const url = (await safeEval<string>(cdp, "location.href")) ?? "";
   const title = (await safeEval<string>(cdp, "document.title")) ?? "";
-  return { url, title, elements };
+  return { url, title, elements, messages };
 }
 
 /** Convenience: only the fillable form fields (drops buttons/links). */
@@ -344,6 +379,28 @@ async function enrichNode(cdp: CdpLike, backendNodeId: number): Promise<Enriched
   } finally {
     await cdp.send("Runtime.releaseObject", { objectId }).catch(() => {});
   }
+}
+
+/**
+ * Concatenate the accessible-name text of an AX node and its descendants (the
+ * alert/status text lives in child StaticText nodes, not the container's name).
+ * Depth-bounded and order-preserving; duplicate fragments are dropped so a node
+ * whose name is ALSO computed from its contents isn't counted twice.
+ */
+function axSubtreeText(node: AXNode, byId: Map<string, AXNode>, depth = 0): string {
+  if (depth > 8) return "";
+  const parts: string[] = [];
+  const seen = new Set<string>();
+  const push = (s: string) => {
+    const t = s.trim();
+    if (t && !seen.has(t)) { seen.add(t); parts.push(t); }
+  };
+  push(String(node.name?.value ?? ""));
+  for (const cid of node.childIds ?? []) {
+    const child = byId.get(cid);
+    if (child && !child.ignored) push(axSubtreeText(child, byId, depth + 1));
+  }
+  return parts.join(" ");
 }
 
 function hasProp(ax: AXNode, name: string): boolean {

@@ -92,7 +92,10 @@ export async function runAgentLoop(
   // Model resolution: explicit opts.model wins, else the active provider's
   // configured model from models.properties.
   const cfg = getModelConfig();
-  const defaultModel = cfg.provider === "ollama" ? cfg.ollama.model : cfg.bedrock.model;
+  const defaultModel =
+    cfg.provider === "ollama" ? cfg.ollama.model
+    : cfg.provider === "nvidia" ? cfg.nvidia.model
+    : cfg.bedrock.model;
   // Vision: attach a set-of-marks screenshot each step when enabled and supported.
   const visionActive = visionEnabled(opts.useVision, getActiveCapabilities().vision);
   const cache = opts.cache ?? (cacheDir ? new ActCache(cacheDir) : ActCache.inMemory());
@@ -108,6 +111,11 @@ export async function runAgentLoop(
       await waitForReadyState(cdp);
       // Extra settle for SPAs (Workday React hydrates after readyState=complete)
       await waitForSpaSettle(cdp);
+      // Many careers SPAs render the chrome/nav first, then async-load the job
+      // content + Apply button. waitForSpaSettle's "any interactive node" bar is
+      // met by nav links alone, so also wait for DOM mutations to go quiet before
+      // the first snapshot — otherwise step 1 sees only the header/footer.
+      await waitForDomSettle(cdp, 4000, 600);
     } catch (e: any) {
       return blocked({ errorCode: "AUTH_REQUIRED", message: `Navigate failed: ${e?.message}` }, 0, llmCalls, cacheHits);
     }
@@ -118,6 +126,17 @@ export async function runAgentLoop(
   let successfulActions: LoopAction[] = [];
   // Previous-step element state, for change markers in the snapshot text.
   let prevState: PrevState | undefined;
+  // The model sometimes returns an assistant turn with NO tool call (often empty)
+  // when the page is mid-load or it is "thinking". That is NOT completion — re-prompt
+  // it to act via a tool. Bounded so a model with nothing to say can't spin forever.
+  let noToolStreak = 0;
+  let pendingNudge = "";
+  const MAX_NO_TOOL_RETRIES = 3;
+  // Replay each cache key at most ONCE per run. If replaying a cached action set
+  // lands back on the same page fingerprint (e.g. a click that doesn't navigate),
+  // the same key would hit forever — replaying once then falling to the LLM breaks
+  // that loop while still skipping the LLM on genuinely-known pages.
+  const replayedKeys = new Set<string>();
 
   while (step < maxSteps) {
     if (signal?.aborted) {
@@ -140,9 +159,10 @@ export async function runAgentLoop(
 
     // ── Cache check ─────────────────────────────────────────────────────────
     const cacheKey = makeCacheKey(snap.url, fingerprint(snap.elements.map((e) => `${e.label}:${e.role}`).join("|")));
-    if (!noCacheRead) {
+    if (!noCacheRead && !replayedKeys.has(cacheKey)) {
       const cached = cache.get(cacheKey);
       if (cached && cached.actions.length > 0) {
+        replayedKeys.add(cacheKey);
         cacheHits++;
         emit(onStep, { step, type: "cache_hit", detail: `${cached.actions.length} actions` });
         const replayOk = await replayCache(cdp, cached.actions, snap.elements);
@@ -161,7 +181,11 @@ export async function runAgentLoop(
     // Set-of-marks screenshot (best-effort; null when disabled or capture fails).
     const screenshot = visionActive ? await withMarks(cdp, snap.elements) : null;
     const isFirstTurn = messages.length <= 1;
-    const turnText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
+    const baseText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
+    // A pending nudge (set when the previous turn produced no tool call) rides in
+    // front of the fresh snapshot so the re-prompt keeps the user/assistant turns valid.
+    const turnText = pendingNudge ? `${pendingNudge}\n\n${baseText}` : baseText;
+    pendingNudge = "";
     const perceptionContent = buildPerceptionContent(turnText, screenshot);
 
     // Rebuild messages with the fresh snapshot as the last user turn.
@@ -269,13 +293,28 @@ export async function runAgentLoop(
     const extraToolUseIds = allToolUses.slice(1).map((t) => t.id);
 
     if (!toolCall) {
-      // No tool call — model thinks it's done or gave a text answer
+      // A no-tool turn is NOT completion — this model emits empty/text turns when
+      // the page is mid-load or it is reasoning. Re-prompt it to act via a tool
+      // (done()/stop() are the only legitimate ways to finish). Bounded retries so
+      // a genuinely stuck model can't loop forever.
+      noToolStreak++;
+      if (noToolStreak <= MAX_NO_TOOL_RETRIES) {
+        emit(onStep, { step, type: "action", tool: `no-tool — re-prompting (${noToolStreak}/${MAX_NO_TOOL_RETRIES})` });
+        pendingNudge =
+          "You did not call a tool. Respond with EXACTLY ONE tool call. " +
+          "If the page is still loading or shows no actionable fields yet, call read_state " +
+          "(optionally with wait_ms ~2000). Use done() only when the entire application is " +
+          "finished, or stop() if you are blocked.";
+        continue;
+      }
+      // No tool call after repeated nudges — give up gracefully.
       if (!noCacheWrite && successfulActions.length > 0) {
         saveCache(cache, cacheKey, snap.url, successfulActions);
       }
-      return { status: "complete", answer: textOf(llmResponse.content) || "Done.", steps: step, llmCalls, cacheHits };
+      return { status: "complete", answer: textOf(llmResponse.content) || "No further action.", steps: step, llmCalls, cacheHits };
     }
 
+    noToolStreak = 0; // a real tool call clears the empty-turn counter
     emit(onStep, { step, type: "action", tool: toolCall.name });
 
     // ── Safety pre-check ────────────────────────────────────────────────────
@@ -316,7 +355,13 @@ export async function runAgentLoop(
 
     // Append tool result(s) — one for the dispatched call, deferred entries for
     // any extra tool_use blocks the LLM returned (Bedrock needs all accounted for).
-    messages = appendToolResult(messages, toolCall.id, toolResultText, extraToolUseIds);
+    // On a (non-blocking) failure, attach a recovery hint so the model self-corrects
+    // instead of repeating the same failing call and tripping the loop guard.
+    const resultText = ok || blocker ? toolResultText : appendActionHint(toolResultText);
+    // Log exactly what this tool did and what the LLM will see next — one record
+    // per tool call, persisted by the CLI's onStep handler for offline debugging.
+    emit(onStep, { step, type: "tool_result", tool: toolCall.name, input: toolCall.input, output: resultText, ok });
+    messages = appendToolResult(messages, toolCall.id, resultText, extraToolUseIds);
 
     if (blocker) {
       if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
@@ -444,6 +489,7 @@ async function dispatch(
       try {
         await cdp.send("Page.navigate", { url: navUrl });
         await waitForReadyState(cdp);
+        await waitForDomSettle(cdp, 4000, 600);
         return { toolResultText: `Navigated to ${navUrl}`, ok: true };
       } catch (e: any) {
         return { toolResultText: `Navigate failed: ${e?.message}`, ok: false };
@@ -579,6 +625,26 @@ async function replayCache(
 
 function blocked(b: BlockerInfo, steps: number, llmCalls: number, cacheHits: number): AgentResult {
   return { status: "blocked", answer: `[${b.errorCode}] ${b.message}`, steps, blocker: b, llmCalls, cacheHits };
+}
+
+/**
+ * Append a short, actionable recovery hint to a FAILED tool result (chrome-agent's
+ * hint convention: every error tells the agent what to do next). The result text is
+ * folded into the next perception turn, so a one-liner lets the model self-correct
+ * rather than repeat the same failing call until the loop guard trips.
+ */
+export function appendActionHint(text: string): string {
+  if (/\bHint:/.test(text)) return text; // don't double-up
+  const t = text.toLowerCase();
+  let hint: string;
+  if (/cannot resolve|stale|missing id|\bnot in\b/.test(t)) {
+    hint = "Hint: the element id is likely stale after a DOM change — call read_state to get fresh ids, then retry.";
+  } else if (/not found/.test(t)) {
+    hint = "Hint: open the control, then read_state to see the actual options before select_option (use an exact visible label).";
+  } else {
+    hint = "Hint: call read_state to refresh the page state, then retry.";
+  }
+  return `${text}\n${hint}`;
 }
 
 function textOf(content: any[]): string {

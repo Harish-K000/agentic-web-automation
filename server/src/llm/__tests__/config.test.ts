@@ -49,4 +49,23 @@ describe("loadModelConfig", () => {
   it("throws on an unknown provider", () => {
     expect(() => loadModelConfig("provider=foo", {})).toThrow(/provider/i);
   });
+
+  it("parses the nvidia provider with base url + model and env override", () => {
+    const cfg = loadModelConfig(
+      "provider=nvidia\nnvidia.baseUrl=https://integrate.api.nvidia.com/v1\nnvidia.model=qwen/qwen3.5-122b-a10b",
+      {},
+    );
+    expect(cfg.provider).toBe("nvidia");
+    expect(cfg.nvidia.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
+    expect(cfg.nvidia.model).toBe("qwen/qwen3.5-122b-a10b");
+
+    const overridden = loadModelConfig("provider=nvidia", { NVIDIA_MODEL: "meta/llama-3.3-70b" });
+    expect(overridden.nvidia.model).toBe("meta/llama-3.3-70b");
+  });
+
+  it("applies nvidia defaults when keys are absent", () => {
+    const cfg = loadModelConfig("provider=nvidia", {});
+    expect(cfg.nvidia.baseUrl).toBe("https://integrate.api.nvidia.com/v1");
+    expect(cfg.nvidia.model).toBe("qwen/qwen3.5-122b-a10b");
+  });
 });

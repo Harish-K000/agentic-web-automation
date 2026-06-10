@@ -24,6 +24,7 @@ import { callVertexLLM, isVertexConfigured, VERTEX_CAPABILITIES } from "./vertex
 import { callDeepSeekLLM, isDeepSeekConfigured, DEEPSEEK_CAPABILITIES } from "./deepseek.js";
 import { callBedrockLLM, isBedrockConfigured, BEDROCK_CAPABILITIES } from "./bedrock.js";
 import { callOllamaLLM, OLLAMA_CAPABILITIES } from "./ollama.js";
+import { callNvidiaLLM, NVIDIA_CAPABILITIES } from "./nvidia.js";
 import { getModelConfig } from "./config.js";
 import type { Capabilities } from "./capabilities.js";
 
@@ -193,6 +194,7 @@ const PROVIDER_REGISTRY: RegistryEntry[] = [
 const ACTIVE_PROVIDERS = {
   bedrock: { call: callBedrockLLM, capabilities: BEDROCK_CAPABILITIES },
   ollama: { call: callOllamaLLM, capabilities: OLLAMA_CAPABILITIES },
+  nvidia: { call: callNvidiaLLM, capabilities: NVIDIA_CAPABILITIES },
 } as const;
 
 /** Return the capabilities of the provider that callLLM() will dispatch to. */

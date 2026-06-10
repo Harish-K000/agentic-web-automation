@@ -24,4 +24,13 @@ describe("getActiveCapabilities — config-driven selection", () => {
     expect(getActiveCapabilities().name).toBe("bedrock");
     expect(getActiveCapabilities().vision).toBe("native");
   });
+
+  it("returns nvidia capabilities when provider=nvidia", () => {
+    process.env.LLM_PROVIDER = "nvidia";
+    resetModelConfig();
+    expect(getActiveCapabilities().name).toBe("nvidia");
+    expect(getActiveCapabilities().toolCalling).toBe(true);
+    // qwen3.5-122b-a10b accepts image input → vision on
+    expect(getActiveCapabilities().vision).toBe("native");
+  });
 });

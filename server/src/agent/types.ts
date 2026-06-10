@@ -83,9 +83,15 @@ export interface AgentOptions {
 
 export interface StepEvent {
   step: number;
-  type: "perception" | "action" | "cache_hit" | "verify" | "blocker" | "complete";
+  type: "perception" | "action" | "tool_result" | "cache_hit" | "verify" | "blocker" | "complete";
   tool?: string;
   detail?: string;
+  /** For tool_result events: the exact input the tool was called with. */
+  input?: Record<string, unknown>;
+  /** For tool_result events: the exact text returned to the LLM (what it sees next). */
+  output?: string;
+  /** For tool_result events: whether the tool reported success. */
+  ok?: boolean;
 }
 
 // LLM plumbing — keeps agent/loop.ts from importing llm/client.ts directly.

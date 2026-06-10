@@ -1,10 +1,11 @@
 # models.properties — LLM provider/model selection.
 # Copy to `models.properties` (git-ignored) and edit. Env vars override these.
 #
-# SECRET NOTE: the Bedrock bearer token is NOT configured here — keep it in the
-# AWS_BEARER_TOKEN_BEDROCK environment variable only.
+# SECRET NOTE: API secrets are NOT configured here — keep them in env vars:
+#   Bedrock → AWS_BEARER_TOKEN_BEDROCK
+#   NVIDIA  → NVIDIA_API_KEY
 
-# Active provider that drives the whole agent: bedrock | ollama
+# Active provider that drives the whole agent: bedrock | ollama | nvidia
 provider=bedrock
 
 # --- Bedrock (Claude via bearer token) ---
@@ -15,6 +16,11 @@ bedrock.region=us-east-1
 # --- Ollama (Qwen3.5-9B, local) ---
 ollama.baseUrl=http://localhost:11434/v1
 ollama.model=qwen3.5:9b
+
+# --- NVIDIA (NVIDIA-hosted, OpenAI-compatible) ---
+# Key stays in env: NVIDIA_API_KEY=nvapi-...
+nvidia.baseUrl=https://integrate.api.nvidia.com/v1
+nvidia.model=qwen/qwen3.5-122b-a10b
 
 # --- shared ---
 maxTokens=8192

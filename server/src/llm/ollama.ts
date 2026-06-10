@@ -150,7 +150,7 @@ export function convertMessages(system: ContentBlockText[], messages: Message[])
   return out;
 }
 
-function convertTools(tools: Tool[]): any[] | undefined {
+export function convertTools(tools: Tool[]): any[] | undefined {
   if (!tools || tools.length === 0) return undefined;
   return tools.map((t) => ({
     type: "function",
@@ -164,7 +164,7 @@ interface ToolCallAccumulator {
   args: string;
 }
 
-async function parseStream(
+export async function parseStream(
   response: Response,
   model: string,
   onText?: (chunk: string) => void,
@@ -179,13 +179,23 @@ async function parseStream(
   let finishReason: string | null = null;
   const usage = { input_tokens: 0, output_tokens: 0 };
 
+  // Idle timeout: if no chunk arrives for this long, the connection is hung —
+  // throw so the caller can retry instead of freezing the whole agent run.
+  const IDLE_TIMEOUT_MS = 60000;
+
   try {
     while (true) {
       if (signal?.aborted) {
         reader.cancel();
         throw new DOMException("Aborted", "AbortError");
       }
-      const { done, value } = await reader.read();
+      const read = (await Promise.race([
+        reader.read(),
+        new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("stream idle timeout (no data for 60s)")), IDLE_TIMEOUT_MS),
+        ),
+      ])) as ReadableStreamReadResult<Uint8Array>;
+      const { done, value } = read;
       if (done) break;
 
       buffer += decoder.decode(value, { stream: true });
@@ -230,7 +240,10 @@ async function parseStream(
       }
     }
   } finally {
-    reader.releaseLock();
+    // On idle-timeout/abort a read is still in flight, so cancel first (settles it)
+    // before releasing — releaseLock() throws if there's an outstanding read.
+    try { await reader.cancel(); } catch { /* ignore */ }
+    try { reader.releaseLock(); } catch { /* ignore */ }
   }
 
   const content: ContentBlock[] = [];

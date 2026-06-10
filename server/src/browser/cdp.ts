@@ -159,12 +159,23 @@ export class CdpBrowser implements BrowserSession {
   }
 
   private async enableDomains(): Promise<void> {
+    // Enable ONLY the domains whose *command methods* need it. We consume zero CDP
+    // events — onMessage() drops every message without an `id` — so any `*.enable`
+    // that exists purely to deliver events buys us nothing but fingerprint surface.
+    //
+    // Deliberately NOT enabled:
+    //   - Runtime.enable — the well-known CDP detection vector (DataDome/Kasada
+    //     fingerprint it). Runtime.evaluate / callFunctionOn / releaseObject are
+    //     command methods that work WITHOUT enable; enable only turns on Runtime
+    //     *events* (executionContextCreated, …) which we never read.
+    //   - DOMSnapshot.enable — no DOMSnapshot.* method is ever called (dead).
+    //
+    // Kept: Accessibility (getFullAXTree needs it), DOM (resolveNode/getBoxModel/
+    // scrollIntoViewIfNeeded), Page (navigate/getFrameTree).
     await Promise.all([
       this.send("Page.enable").catch(() => {}),
       this.send("DOM.enable").catch(() => {}),
-      this.send("Runtime.enable").catch(() => {}),
       this.send("Accessibility.enable").catch(() => {}),
-      this.send("DOMSnapshot.enable").catch(() => {}),
     ]);
   }
 

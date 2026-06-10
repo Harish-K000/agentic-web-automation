@@ -3,19 +3,21 @@
  * agent. Reads a Java-style `models.properties` file (key=value), with env vars
  * taking precedence so CI / secret injection still works.
  *
- * Only two providers are supported by design: `bedrock` (Claude via bearer token)
- * and `ollama` (Qwen3.5-9B, local). The Bedrock bearer token itself is NEVER read
- * from this file — it stays in AWS_BEARER_TOKEN_BEDROCK.
+ * Supported providers: `bedrock` (Claude via bearer token), `ollama` (local
+ * OpenAI-compatible) and `nvidia` (NVIDIA-hosted OpenAI-compatible endpoint).
+ * Secrets are NEVER read from this file — the Bedrock bearer token stays in
+ * AWS_BEARER_TOKEN_BEDROCK and the NVIDIA key stays in NVIDIA_API_KEY.
  */
 
 import fs from "fs";
 
-export type ProviderId = "bedrock" | "ollama";
+export type ProviderId = "bedrock" | "ollama" | "nvidia";
 
 export interface ModelConfig {
   provider: ProviderId;
   bedrock: { model: string; region: string };
   ollama: { baseUrl: string; model: string };
+  nvidia: { baseUrl: string; model: string };
   maxTokens: number;
   useVision: boolean;
 }
@@ -25,6 +27,8 @@ const DEFAULTS = {
   bedrockRegion: "us-east-1",
   ollamaBaseUrl: "http://localhost:11434/v1",
   ollamaModel: "qwen3.5:9b",
+  nvidiaBaseUrl: "https://integrate.api.nvidia.com/v1",
+  nvidiaModel: "qwen/qwen3.5-122b-a10b",
   maxTokens: 8192,
   useVision: true,
 };
@@ -63,8 +67,8 @@ export function loadModelConfig(text: string, env: Env = process.env): ModelConf
   const p = parseProperties(text);
 
   const provider = (env.LLM_PROVIDER ?? p["provider"] ?? "bedrock") as ProviderId;
-  if (provider !== "bedrock" && provider !== "ollama") {
-    throw new Error(`Invalid provider "${provider}" — must be "bedrock" or "ollama".`);
+  if (provider !== "bedrock" && provider !== "ollama" && provider !== "nvidia") {
+    throw new Error(`Invalid provider "${provider}" — must be "bedrock", "ollama", or "nvidia".`);
   }
 
   return {
@@ -76,6 +80,10 @@ export function loadModelConfig(text: string, env: Env = process.env): ModelConf
     ollama: {
       baseUrl: env.OLLAMA_BASE_URL ?? p["ollama.baseUrl"] ?? DEFAULTS.ollamaBaseUrl,
       model: env.OLLAMA_MODEL ?? p["ollama.model"] ?? DEFAULTS.ollamaModel,
+    },
+    nvidia: {
+      baseUrl: env.NVIDIA_BASE_URL ?? p["nvidia.baseUrl"] ?? DEFAULTS.nvidiaBaseUrl,
+      model: env.NVIDIA_MODEL ?? p["nvidia.model"] ?? DEFAULTS.nvidiaModel,
     },
     maxTokens: intOf(env.LLM_MAX_TOKENS ?? p["maxTokens"], DEFAULTS.maxTokens),
     useVision: boolOf(env.USE_VISION ?? p["useVision"], DEFAULTS.useVision),

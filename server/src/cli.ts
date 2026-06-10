@@ -46,6 +46,9 @@ function flag(name: string): boolean {
 const LOG_DIR = arg("--log-dir") ?? "./run-logs";
 const RUN_TS = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const LOG_FILE = path.join(LOG_DIR, `run-${RUN_TS}.jsonl`);
+// Human-readable trace of every tool call + its exact output (what the LLM sees
+// next). Companion to the JSONL — easy to scan to see what each tool actually did.
+const TOOL_LOG = path.join(LOG_DIR, `tools-${RUN_TS}.log`);
 // Per-step screenshots the model actually sees, saved as PNGs for later review.
 const SHOT_DIR = path.join(LOG_DIR, `screens-${RUN_TS}`);
 
@@ -62,6 +65,24 @@ let _stepCounter = 0;
 function logEntry(entry: Record<string, unknown>): void {
   try {
     fs.appendFileSync(LOG_FILE, JSON.stringify({ ts: new Date().toISOString(), ...entry }) + "\n");
+  } catch { /* non-fatal */ }
+}
+
+/**
+ * Append a readable record of a single tool call + its full output to TOOL_LOG.
+ * The output is exactly what gets fed back to the LLM on the next turn, so this
+ * file is the place to see "what each tool actually did / what the model saw".
+ */
+function logToolTrace(event: StepEvent): void {
+  if (event.type !== "tool_result") return;
+  const input = event.input ? JSON.stringify(event.input) : "";
+  const status = event.ok ? "OK " : "ERR";
+  const block =
+    `[step ${event.step}] ${status} ${event.tool}(${input})\n` +
+    `${(event.output ?? "").trimEnd()}\n` +
+    `${"-".repeat(70)}\n`;
+  try {
+    fs.appendFileSync(TOOL_LOG, block);
   } catch { /* non-fatal */ }
 }
 
@@ -184,6 +205,7 @@ async function main(): Promise<void> {
   ensureLogDir();
   logEntry({ event: "run_start", task, url, model, maxSteps, allowFinalSubmit });
   console.log(`[cli] Run log: ${path.resolve(LOG_FILE)}`);
+  console.log(`[cli] Tool trace: ${path.resolve(TOOL_LOG)}`);
   console.log(`[cli] Screenshots: ${path.resolve(SHOT_DIR)}`);
 
   const profile = loadProfile(profilePath);
@@ -217,6 +239,8 @@ async function main(): Promise<void> {
     _stepCounter = event.step;
     // Always log every step event to file
     logEntry({ event: "step_event", ...event });
+    // Readable per-tool trace (input + exact output the LLM sees next)
+    logToolTrace(event);
     // Print to stdout when verbose
     const line = formatStep(event);
     if (line) process.stdout.write(line + "\n");
@@ -277,6 +301,8 @@ function formatStep(event: StepEvent): string {
       return `${prefix} perception — ${event.detail ?? ""}`;
     case "action":
       return `${prefix} → ${event.tool ?? "?"}${event.detail ? ` (${event.detail})` : ""}`;
+    case "tool_result":
+      return `${prefix}   ${event.ok ? "✓" : "✗"} ${event.tool}: ${(event.output ?? "").replace(/\s+/g, " ").slice(0, 140)}`;
     case "cache_hit":
       return `${prefix} ✓ cache replay — ${event.detail ?? ""}`;
     case "verify":

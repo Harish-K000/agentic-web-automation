@@ -25,8 +25,8 @@ function el(p: Partial<SnapshotElement> & { id: number }): SnapshotElement {
   };
 }
 
-function snap(elements: SnapshotElement[]): Snapshot {
-  return { url: "https://x.test/apply", title: "Apply", elements };
+function snap(elements: SnapshotElement[], messages: string[] = []): Snapshot {
+  return { url: "https://x.test/apply", title: "Apply", elements, messages };
 }
 
 describe("formatSnapshot — change markers", () => {
@@ -69,6 +69,34 @@ describe("formatSnapshot — input type", () => {
     const out = formatSnapshot(snap([el({ id: 8, label: "Name", inputType: "text" })]));
     const line = out.split("\n").find((l) => l.startsWith("[8]"))!;
     expect(line).not.toContain("type=");
+  });
+});
+
+describe("formatSnapshot — page messages", () => {
+  it("renders alert/validation messages above the element list", () => {
+    const out = formatSnapshot(
+      snap([el({ id: 1, label: "Email", required: true, invalid: true })], [
+        "Please correct the errors below.",
+        "Email is required.",
+      ]),
+    );
+    expect(out).toContain("Page messages (alerts / validation):");
+    expect(out).toContain("! Please correct the errors below.");
+    expect(out).toContain("! Email is required.");
+    // messages come before the element list
+    expect(out.indexOf("Page messages")).toBeLessThan(out.indexOf("Page elements:"));
+  });
+
+  it("omits the messages section when there are none", () => {
+    const out = formatSnapshot(snap([el({ id: 1 })]));
+    expect(out).not.toContain("Page messages");
+  });
+
+  it("keeps messages visible even on a size-capped large page", () => {
+    const elements: SnapshotElement[] = [];
+    for (let i = 1; i <= 90; i++) elements.push(el({ id: i, value: `v${i}` }));
+    const out = formatSnapshot(snap(elements, ["Application could not be submitted."]));
+    expect(out).toContain("! Application could not be submitted.");
   });
 });
 
