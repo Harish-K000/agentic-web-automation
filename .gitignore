@@ -1,5 +1,6 @@
 # Dependencies
 node_modules/
+server/node_modules/
 .pnp
 .pnp.js
 
@@ -7,6 +8,19 @@ node_modules/
 .env
 .env.local
 .env.*.local
+models.properties
+server/run.ps1
+server/run-login.ps1
+run.ps1
+
+# Generated runtime cache (may contain field values)
+act-cache.json
+server/act-cache.json
+
+# Run logs (contain LLM payloads)
+server/run-logs/
+run-logs/
+src/background/modules/local-secrets.js
 *.pem
 service-account*.json
 *-service-account*.json
@@ -15,6 +29,11 @@ service-account*.json
 profile/resume.pdf
 profile/cover.pdf
 profile/cover.docx
+# Real profile contains PII + credentials — never commit (use profile.example.json)
+profile/profile.json
+# Profile copies with credentials — never commit
+server/profile/
+server/.cache/
 profile/*.pdf
 profile/*.doc
 profile/*.docx
@@ -27,8 +46,19 @@ Thumbs.db
 *.log
 npm-debug.log*
 
-# Build artifacts for server (TypeScript output) — optional, uncomment to exclude:
-# server/dist/
+# Build artifacts
+dist/
+server/dist/
+*.tsbuildinfo
+
+# Ad-hoc run output
+*.out
+
+# Local runner state
+runs/
+server/runs/
+.local-agent/
+server/.local-agent/
 
 # Relay / session state
 .hanzi-browse/

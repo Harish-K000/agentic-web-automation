@@ -1,341 +1,653 @@
 /**
- * Server-Side Managed Agent Loop
+ * agent/loop.ts — the ONE agentic loop.
  *
- * Drives the browser automation agent from the server:
- * 1. Receives a task
- * 2. Calls Claude (via callLLM / @anthropic-ai/sdk) with system prompt + tools
- * 3. For each tool_use: sends execution request to extension via WebSocket relay
- * 4. Gets tool results back from extension
- * 5. Feeds results back to Claude
- * 6. Repeats until end_turn or max steps
- * 7. Returns the final answer
+ * Snapshot → LLM decides (one tool call per step) → dispatch → verify → loop.
+ * The LLM never touches a CSS selector; it addresses elements by the numeric
+ * backendNodeId the snapshot emits. Domain tools (resolve_profile_value, etc.)
+ * are deterministic — no LLM call inside them.
  *
- * The extension is a dumb tool executor — it only runs tools and returns results.
- * All intelligence lives here.
+ * Safety gates run BEFORE dispatch:
+ *   - checkSensitiveField on fill targets
+ *   - classifyPrimaryAction on click targets (blocks final-submit unless permitted)
+ * Loop-guard runs AFTER dispatch on failures.
+ * Cache: per-page-fingerprint replay that skips LLM on known pages.
+ *
+ * Derived from browser-use's single-LLM-call step loop pattern and
+ * crawl4ai's explicit `done` signal. No code copied.
  */
 
-import { callLLM } from "../llm/client.js";
-import type {
-  Message,
-  ContentBlock,
-  ContentBlockText,
-  ContentBlockToolUse,
-  LLMResponse,
-} from "../llm/client.js";
+import { callLLM as defaultCallLLM, getActiveCapabilities } from "../llm/client.js";
+import { getModelConfig } from "../llm/config.js";
+import { captureSnapshot } from "../perception/snapshot.js";
+import { withMarks } from "../perception/set-of-marks.js";
+import {
+  fillField,
+  clickElement,
+  selectOption,
+  scrollElement,
+  pressKey,
+  uploadFile,
+} from "../action/act.js";
+import { LoopGuard } from "./loop-guard.js";
+import { verifyFill, verifyNavigation } from "./verify.js";
+import { ActCache, makeCacheKey } from "./cache.js";
+import { resolveValue } from "../domain/value-resolver.js";
+import {
+  classifyPrimaryAction,
+  checkSensitiveField,
+  finalSubmitBlocker,
+} from "../domain/safety-policy.js";
+import {
+  buildSystemPrompt,
+  formatSnapshot,
+  buildPrevState,
+  buildInitialMessages,
+  appendAssistantTurn,
+  appendToolResult,
+  mergePerceptionIntoHistory,
+  requiredFieldSummary,
+  visionEnabled,
+  buildPerceptionContent,
+  compactImages,
+  compactHistory,
+  type PrevState,
+} from "./prompts.js";
 import { AGENT_TOOLS } from "./tools.js";
-import { buildSystemPrompt } from "./system-prompt.js";
+import type { EmailVerifier } from "../domain/gmail/types.js";
+import type {
+  AgentOptions,
+  AgentResult,
+  BlockerInfo,
+  LoopAction,
+  LLMCallFn,
+  StepEvent,
+} from "./types.js";
+import { waitForReadyState, waitForDomSettle, type CdpLike } from "../browser/cdp.js";
 
-// --- Types ---
+const DEFAULT_MAX_STEPS = 60;
 
-export interface AgentLoopParams {
-  /** The task description */
-  task: string;
-  /** Optional starting URL */
-  url?: string;
-  /** Optional context (form data, preferences, etc.) */
-  context?: string;
-  /** Function to execute a tool on the extension. Returns the tool result. */
-  executeTool: (
-    toolName: string,
-    toolInput: Record<string, any>
-  ) => Promise<ToolResult>;
-  /** Optional callback for step updates */
-  onStep?: (step: StepUpdate) => void;
-  /** Optional callback for streaming text */
-  onText?: (chunk: string) => void;
-  /** Max agent loop iterations (default: 50) */
-  maxSteps?: number;
-  /** Abort signal */
-  signal?: AbortSignal;
-}
-
-export interface ToolResult {
-  success: boolean;
-  output?: any;
-  error?: string;
-  /** Base64 screenshot if the tool returned one */
-  screenshot?: { data: string; mediaType: string };
-}
-
-export interface StepUpdate {
-  step: number;
-  status: "thinking" | "tool_use" | "tool_result" | "complete" | "error";
-  toolName?: string;
-  toolInput?: Record<string, any>;
-  text?: string;
-}
-
-export interface TurnLog {
-  step: number;
-  tools: Array<{
-    name: string;
-    input: Record<string, any>;
-    result: string;
-    durationMs: number;
-  }>;
-  ai_response: string | null;
-}
-
-export interface AgentLoopResult {
-  status: "complete" | "error" | "max_steps";
-  answer: string;
-  steps: number;
-  usage: { inputTokens: number; outputTokens: number; apiCalls: number };
-  /** The model used for the last LLM call (for billing attribution) */
-  model?: string;
-  /** Structured turn-by-turn log of the agent's actions */
-  turns?: TurnLog[];
-}
-
-// --- Agent Loop ---
+// ---------------------------------------------------------------------------
+// Public entry-point
+// ---------------------------------------------------------------------------
 
 export async function runAgentLoop(
-  params: AgentLoopParams
-): Promise<AgentLoopResult> {
+  cdp: CdpLike,
+  opts: AgentOptions,
+): Promise<AgentResult> {
   const {
     task,
     url,
-    context,
-    executeTool,
-    onStep,
-    onText,
-    maxSteps = 50,
+    profile = {},
+    maxSteps = DEFAULT_MAX_STEPS,
+    allowFinalSubmit = false,
+    noCacheRead = false,
+    noCacheWrite = false,
     signal,
-  } = params;
+    onStep,
+    cacheDir,
+    emailVerifier,
+  } = opts;
+  const sessionStart = new Date();
 
-  // Detect target URL for domain knowledge — from explicit url param or from task text
-  const targetUrl = url || task.match(/https?:\/\/[^\s"')]+/)?.[0];
-  const system = buildSystemPrompt(targetUrl);
-  const tools = AGENT_TOOLS;
-  const messages: Message[] = [];
-  const turns: TurnLog[] = [];
-  let totalUsage = { inputTokens: 0, outputTokens: 0, apiCalls: 0 };
-  let lastModel: string | undefined;
+  const callLLM: LLMCallFn = opts.callLLM ?? defaultCallLLM;
+  // Model resolution: explicit opts.model wins, else the active provider's
+  // configured model from models.properties.
+  const cfg = getModelConfig();
+  const defaultModel =
+    cfg.provider === "ollama" ? cfg.ollama.model
+    : cfg.provider === "nvidia" ? cfg.nvidia.model
+    : cfg.bedrock.model;
+  // Vision: attach a set-of-marks screenshot each step when enabled and supported.
+  const visionActive = visionEnabled(opts.useVision, getActiveCapabilities().vision);
+  const cache = opts.cache ?? (cacheDir ? new ActCache(cacheDir) : ActCache.inMemory());
+  const guard = new LoopGuard();
+  let step = 0;
+  let llmCalls = 0;
+  let cacheHits = 0;
 
-  // Build initial user message
-  let userMessage = task;
+  // Navigate to starting URL
   if (url) {
-    userMessage = `Navigate to ${url} first, then: ${task}`;
-  }
-  if (context) {
-    userMessage += `\n\n<context>\n${context}\n</context>`;
-  }
-  messages.push({ role: "user", content: userMessage });
-
-  for (let step = 1; step <= maxSteps; step++) {
-    if (signal?.aborted) {
-      return {
-        status: "error",
-        answer: "Task was cancelled.",
-        steps: step - 1,
-        usage: totalUsage,
-        model: lastModel,
-        turns,
-      };
-    }
-
-    onStep?.({ step, status: "thinking" });
-
-    // Call LLM
-    let response: LLMResponse;
     try {
-      response = await callLLM({
+      await cdp.send("Page.navigate", { url });
+      await waitForReadyState(cdp);
+      // Extra settle for SPAs (Workday React hydrates after readyState=complete)
+      await waitForSpaSettle(cdp);
+      // Many careers SPAs render the chrome/nav first, then async-load the job
+      // content + Apply button. waitForSpaSettle's "any interactive node" bar is
+      // met by nav links alone, so also wait for DOM mutations to go quiet before
+      // the first snapshot — otherwise step 1 sees only the header/footer.
+      await waitForDomSettle(cdp, 4000, 600);
+    } catch (e: any) {
+      return blocked({ errorCode: "AUTH_REQUIRED", message: `Navigate failed: ${e?.message}` }, 0, llmCalls, cacheHits);
+    }
+  }
+
+  // Message history — grows across steps (the LLM sees the conversation)
+  let messages = buildInitialMessages(task, "");
+  let successfulActions: LoopAction[] = [];
+  // Previous-step element state, for change markers in the snapshot text.
+  let prevState: PrevState | undefined;
+  // The model sometimes returns an assistant turn with NO tool call (often empty)
+  // when the page is mid-load or it is "thinking". That is NOT completion — re-prompt
+  // it to act via a tool. Bounded so a model with nothing to say can't spin forever.
+  let noToolStreak = 0;
+  let pendingNudge = "";
+  const MAX_NO_TOOL_RETRIES = 3;
+  // Replay each cache key at most ONCE per run. If replaying a cached action set
+  // lands back on the same page fingerprint (e.g. a click that doesn't navigate),
+  // the same key would hit forever — replaying once then falling to the LLM breaks
+  // that loop while still skipping the LLM on genuinely-known pages.
+  const replayedKeys = new Set<string>();
+
+  while (step < maxSteps) {
+    if (signal?.aborted) {
+      return { status: "cancelled", answer: "Task cancelled.", steps: step, llmCalls, cacheHits };
+    }
+    step++;
+
+    // ── Perception ──────────────────────────────────────────────────────────
+    const snap = await captureSnapshot(cdp).catch(() => null);
+    if (!snap) {
+      return blocked(
+        { errorCode: "USER_INPUT_REQUIRED", message: "Failed to take a snapshot — page may be loading." },
+        step, llmCalls, cacheHits,
+      );
+    }
+
+    const snapshotText = formatSnapshot(snap, prevState);
+    prevState = buildPrevState(snap);
+    emit(onStep, { step, type: "perception", detail: `${snap.elements.length} elements, url=${snap.url}` });
+
+    // ── Cache check ─────────────────────────────────────────────────────────
+    const cacheKey = makeCacheKey(snap.url, fingerprint(snap.elements.map((e) => `${e.label}:${e.role}`).join("|")));
+    if (!noCacheRead && !replayedKeys.has(cacheKey)) {
+      const cached = cache.get(cacheKey);
+      if (cached && cached.actions.length > 0) {
+        replayedKeys.add(cacheKey);
+        cacheHits++;
+        emit(onStep, { step, type: "cache_hit", detail: `${cached.actions.length} actions` });
+        const replayOk = await replayCache(cdp, cached.actions, snap.elements);
+        if (replayOk) {
+          successfulActions.push(...cached.actions);
+          step += cached.actions.length;
+          // After replay: re-snapshot and check if all required filled — if so,
+          // let the loop continue naturally to the advance / done decision.
+          continue;
+        }
+        // Replay failed — fall through to LLM for fresh decisions
+      }
+    }
+
+    // ── LLM decision ────────────────────────────────────────────────────────
+    // Set-of-marks screenshot (best-effort; null when disabled or capture fails).
+    const screenshot = visionActive ? await withMarks(cdp, snap.elements) : null;
+    const isFirstTurn = messages.length <= 1;
+    const baseText = isFirstTurn ? `Task: ${task}\n\n${snapshotText}` : snapshotText;
+    // A pending nudge (set when the previous turn produced no tool call) rides in
+    // front of the fresh snapshot so the re-prompt keeps the user/assistant turns valid.
+    const turnText = pendingNudge ? `${pendingNudge}\n\n${baseText}` : baseText;
+    pendingNudge = "";
+    const perceptionContent = buildPerceptionContent(turnText, screenshot);
+
+    // Merge the fresh snapshot (+ screenshot) into the history, folding it into
+    // the last tool_result so Bedrock's strict message rules hold (see prompts.ts).
+    messages = mergePerceptionIntoHistory(messages, perceptionContent, isFirstTurn);
+    // Bound image-token growth: keep only the 2 most recent screenshots.
+    if (visionActive) messages = compactImages(messages, 2);
+    // Bound text growth: strip stale page snapshots from old tool_result turns
+    // (only the current page matters). Keeps token use roughly flat across a long
+    // run instead of climbing to ~90k+ by step 80.
+    messages = compactHistory(messages, 8);
+
+    let llmResponse: Awaited<ReturnType<LLMCallFn>>;
+    try {
+      llmCalls++;
+      llmResponse = await callLLMWithRetry(callLLM, {
         messages,
-        system,
-        tools,
+        system: buildSystemPrompt(),
+        // Single generic tool set everywhere — no domain-specific branching.
+        tools: AGENT_TOOLS,
+        model: opts.model ?? defaultModel,
         signal,
-        onText,
       });
-    } catch (err: any) {
-      console.error(`[AgentLoop] LLM call failed at step ${step}:`, err.message);
-      return {
-        status: "error",
-        answer: `LLM call failed: ${err.message}`,
-        steps: step,
-        usage: totalUsage,
-        model: lastModel,
-        turns,
-      };
+    } catch (e: any) {
+      return blocked(
+        { errorCode: "USER_INPUT_REQUIRED", message: `LLM call failed: ${e?.message}` },
+        step, llmCalls, cacheHits,
+      );
     }
 
-    totalUsage.apiCalls++;
-    totalUsage.inputTokens += response.usage?.input_tokens || 0;
-    totalUsage.outputTokens += response.usage?.output_tokens || 0;
-    if (response.model) lastModel = response.model;
+    // Append assistant turn to history
+    messages = appendAssistantTurn(messages, llmResponse.content);
 
-    // Add assistant response to conversation.
-    // _rawGeminiParts is only present when Vertex AI (Gemini) is used as an override.
-    const assistantMsg: any = { role: "assistant", content: response.content };
-    if ((response as any)._rawGeminiParts) {
-      assistantMsg._rawGeminiParts = (response as any)._rawGeminiParts;
-    }
-    messages.push(assistantMsg);
+    // ── Extract tool call(s) ────────────────────────────────────────────────
+    // Bedrock may return multiple tool_use blocks in one assistant turn.
+    // We dispatch the FIRST only; extras get deferred tool_results so the
+    // conversation structure stays valid (each tool_use must have a tool_result).
+    const allToolUses = llmResponse.content.filter(
+      (b: any) => b.type === "tool_use",
+    ) as Array<{ type: "tool_use"; id: string; name: string; input: Record<string, any> }>;
+    const toolCall = allToolUses[0];
+    const extraToolUseIds = allToolUses.slice(1).map((t) => t.id);
 
-    // Extract text and tool calls
-    const textBlocks = response.content.filter(
-      (b): b is ContentBlockText => b.type === "text"
-    );
-    const toolUseBlocks = response.content.filter(
-      (b): b is ContentBlockToolUse => b.type === "tool_use"
-    );
-
-    // Start building the turn log for this step
-    const currentTurn: TurnLog = {
-      step,
-      tools: [],
-      ai_response: textBlocks.map((b) => b.text).join("\n").trim() || null,
-    };
-
-    // If no tool calls, we're done
-    if (response.stop_reason === "end_turn" || toolUseBlocks.length === 0) {
-      const answer = textBlocks.map((b) => b.text).join("\n").trim();
-      turns.push(currentTurn);
-      console.error(`[AgentLoop] Complete at step ${step} (${totalUsage.apiCalls} API calls, ${totalUsage.inputTokens} input tokens)`);
-      onStep?.({ step, status: "complete", text: answer });
-      return {
-        status: "complete",
-        answer: answer || "Task completed.",
-        steps: step,
-        usage: totalUsage,
-        model: lastModel,
-        turns,
-      };
-    }
-
-    // Execute each tool call
-    const allowedToolNames = new Set(tools.map((t) => t.name));
-    const toolResults: ContentBlock[] = [];
-    for (const toolUse of toolUseBlocks) {
-      // Validate tool name against allowed list before forwarding to extension
-      if (!allowedToolNames.has(toolUse.name)) {
-        console.error(`[AgentLoop] LLM requested unknown tool: ${toolUse.name}`);
-        toolResults.push({
-          type: "tool_result",
-          tool_use_id: toolUse.id,
-          content: [{ type: "text", text: `Error: Unknown tool "${toolUse.name}". Available tools: ${[...allowedToolNames].join(", ")}` }],
-        } as any);
+    if (!toolCall) {
+      // A no-tool turn is NOT completion — this model emits empty/text turns when
+      // the page is mid-load or it is reasoning. Re-prompt it to act via a tool
+      // (done()/stop() are the only legitimate ways to finish). Bounded retries so
+      // a genuinely stuck model can't loop forever.
+      noToolStreak++;
+      if (noToolStreak <= MAX_NO_TOOL_RETRIES) {
+        emit(onStep, { step, type: "action", tool: `no-tool — re-prompting (${noToolStreak}/${MAX_NO_TOOL_RETRIES})` });
+        pendingNudge =
+          "You did not call a tool. Respond with EXACTLY ONE tool call. " +
+          "If the page is still loading or shows no actionable fields yet, call read_state " +
+          "(optionally with wait_ms ~2000). Use done() only when the entire application is " +
+          "finished, or stop() if you are blocked.";
         continue;
       }
-
-      // Log tool call
-      const inputSummary = toolUse.name === "navigate" ? toolUse.input.url
-        : toolUse.name === "computer" ? `${toolUse.input.action}${toolUse.input.ref ? ` ref=${toolUse.input.ref}` : ""}${toolUse.input.coordinate ? ` @${toolUse.input.coordinate}` : ""}`
-        : toolUse.name === "javascript_tool" ? toolUse.input.text?.slice(0, 80)
-        : JSON.stringify(toolUse.input).slice(0, 80);
-      console.error(`[AgentLoop] Step ${step}: ${toolUse.name}(${inputSummary})`);
-
-      onStep?.({
-        step,
-        status: "tool_use",
-        toolName: toolUse.name,
-        toolInput: toolUse.input,
-      });
-
-      let result: ToolResult;
-      const toolStartMs = Date.now();
-      try {
-        result = await executeTool(toolUse.name, toolUse.input);
-      } catch (err: any) {
-        // Retry once on transient errors (timeouts, relay disconnects)
-        const isTransient =
-          err.message?.includes("timed out") ||
-          err.message?.includes("not connected") ||
-          err.message?.includes("Relay");
-        if (isTransient && !signal?.aborted) {
-          console.error(`[AgentLoop] Transient error on ${toolUse.name}, retrying once: ${err.message}`);
-          try {
-            result = await executeTool(toolUse.name, toolUse.input);
-          } catch (retryErr: any) {
-            result = { success: false, error: `${retryErr.message} (after retry)` };
-          }
-        } else {
-          result = { success: false, error: err.message };
-        }
+      // No tool call after repeated nudges — give up gracefully.
+      if (!noCacheWrite && successfulActions.length > 0) {
+        saveCache(cache, cacheKey, snap.url, successfulActions);
       }
-
-      // Log result summary
-      const toolDurationMs = Date.now() - toolStartMs;
-      const resultText = result.error ? `Error: ${result.error}`
-        : typeof result.output === "string" ? result.output
-        : JSON.stringify(result.output);
-      const resultSummary = resultText.length > 120 ? resultText.slice(0, 120) + "..." : resultText;
-      console.error(`[AgentLoop] Step ${step}: ${toolUse.name} → ${resultSummary}`);
-
-      // Add to structured turn log (truncate large results to keep log manageable)
-      currentTurn.tools.push({
-        name: toolUse.name,
-        input: toolUse.input,
-        result: (resultText.length > 5000 ? resultText.slice(0, 5000) + "... [truncated]" : resultText)
-          + (result.screenshot ? " [+screenshot]" : ""),
-        durationMs: toolDurationMs,
-      });
-
-      onStep?.({ step, status: "tool_result", toolName: toolUse.name });
-
-      // Check abort after each tool — don't feed results back to LLM if cancelled
-      if (signal?.aborted) {
-        turns.push(currentTurn);
-        return {
-          status: "error",
-          answer: "Task was cancelled.",
-          steps: step,
-          usage: totalUsage,
-          model: lastModel,
-          turns,
-        };
-      }
-
-      // Build tool result content block
-      const resultContent: Array<ContentBlockText | { type: "image"; source: any }> = [];
-
-      // Add text result
-      const textOutput = result.error
-        ? `Error: ${result.error}`
-        : typeof result.output === "string"
-        ? result.output
-        : JSON.stringify(result.output);
-      resultContent.push({ type: "text", text: textOutput });
-
-      // Add screenshot if present
-      if (result.screenshot) {
-        resultContent.push({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: result.screenshot.mediaType,
-            data: result.screenshot.data,
-          },
-        });
-      }
-
-      toolResults.push({
-        type: "tool_result",
-        tool_use_id: toolUse.id,
-        content: resultContent,
-      } as any);
+      return { status: "complete", answer: textOf(llmResponse.content) || "No further action.", steps: step, llmCalls, cacheHits };
     }
 
-    // Add tool results as user message
-    messages.push({ role: "user", content: toolResults });
-    turns.push(currentTurn);
+    noToolStreak = 0; // a real tool call clears the empty-turn counter
+    emit(onStep, { step, type: "action", tool: toolCall.name });
+
+    // ── Safety pre-check ────────────────────────────────────────────────────
+    // NOTE: all early returns here MUST append a tool_result first so the
+    // message history never has a dangling tool_use with no tool_result
+    // (Bedrock's Converse API rejects such conversations).
+    if (toolCall.name === "fill") {
+      const id = Number(toolCall.input.id);
+      const el = snap.elements.find((e) => e.id === id);
+      if (el) {
+        const sensitive = checkSensitiveField(el.label);
+        if (sensitive) {
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${sensitive.message}`, extraToolUseIds);
+          if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+          emit(onStep, { step, type: "blocker", detail: sensitive.errorCode });
+          return blocked(sensitive, step, llmCalls, cacheHits);
+        }
+      }
+    }
+
+    if (toolCall.name === "click") {
+      const id = Number(toolCall.input.id);
+      const el = snap.elements.find((e) => e.id === id);
+      if (el) {
+        const kind = classifyPrimaryAction(el.label);
+        if (kind === "final_submit" && !allowFinalSubmit) {
+          if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+          const b = finalSubmitBlocker(requiredFieldSummary(snap));
+          messages = appendToolResult(messages, toolCall.id, `Blocked: ${b.message}`, extraToolUseIds);
+          emit(onStep, { step, type: "blocker", detail: b.errorCode });
+          return blocked(b, step, llmCalls, cacheHits);
+        }
+      }
+    }
+
+    // ── Dispatch ────────────────────────────────────────────────────────────
+    const { toolResultText, ok, blocker } = await dispatch(cdp, toolCall, snap, profile, allowFinalSubmit, emailVerifier, sessionStart);
+
+    // Append tool result(s) — one for the dispatched call, deferred entries for
+    // any extra tool_use blocks the LLM returned (Bedrock needs all accounted for).
+    // On a (non-blocking) failure, attach a recovery hint so the model self-corrects
+    // instead of repeating the same failing call and tripping the loop guard.
+    const resultText = ok || blocker ? toolResultText : appendActionHint(toolResultText);
+    // Log exactly what this tool did and what the LLM will see next — one record
+    // per tool call, persisted by the CLI's onStep handler for offline debugging.
+    emit(onStep, { step, type: "tool_result", tool: toolCall.name, input: toolCall.input, output: resultText, ok });
+    messages = appendToolResult(messages, toolCall.id, resultText, extraToolUseIds);
+
+    if (blocker) {
+      if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+      emit(onStep, { step, type: "blocker", detail: blocker.errorCode });
+      return blocked(blocker, step, llmCalls, cacheHits);
+    }
+
+    if (toolCall.name === "stop") {
+      if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+      const b: BlockerInfo = {
+        errorCode: toolCall.input.error_code ?? "USER_INPUT_REQUIRED",
+        message: toolCall.input.reason ?? "Agent stopped.",
+        field: toolCall.input.field,
+      };
+      emit(onStep, { step, type: "blocker", detail: b.errorCode });
+      return blocked(b, step, llmCalls, cacheHits);
+    }
+
+    if (toolCall.name === "done") {
+      if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+      emit(onStep, { step, type: "complete" });
+      return { status: "complete", answer: toolCall.input.reason ?? "Page complete.", steps: step, llmCalls, cacheHits };
+    }
+
+    // Record to loop-guard and cache
+    const guardKey = `${toolCall.name}:${toolCall.input.id ?? ""}:${(toolCall.input.value ?? "").slice(0, 60)}`;
+    if (ok) {
+      guard.record(cacheKey, { tool: toolCall.name, label: guardKey }, true);
+      successfulActions.push({ tool: toolCall.name, params: toolCall.input });
+    } else {
+      guard.record(cacheKey, { tool: toolCall.name, label: guardKey }, false);
+      const guardBlock = guard.check(cacheKey, { tool: toolCall.name, label: guardKey });
+      if (guardBlock) {
+        if (!noCacheWrite && successfulActions.length > 0) saveCache(cache, cacheKey, snap.url, successfulActions);
+        emit(onStep, { step, type: "blocker", detail: guardBlock.errorCode });
+        return blocked(guardBlock, step, llmCalls, cacheHits);
+      }
+    }
   }
 
-  // Exceeded max steps
-  const lastText = messages
-    .filter((m) => m.role === "assistant")
-    .flatMap((m) =>
-      Array.isArray(m.content)
-        ? m.content.filter((b: any) => b.type === "text").map((b: any) => b.text)
-        : [m.content]
-    )
-    .pop();
+  if (!noCacheWrite && successfulActions.length > 0) {
+    const snap2 = await captureSnapshot(cdp).catch(() => null);
+    if (snap2) {
+      const key2 = makeCacheKey(snap2.url, fingerprint(snap2.elements.map((e) => `${e.label}:${e.role}`).join("|")));
+      saveCache(cache, key2, snap2.url, successfulActions);
+    }
+  }
 
-  return {
-    status: "max_steps",
-    answer: lastText || "Task did not complete within the step limit.",
-    steps: maxSteps,
-    usage: totalUsage,
-    model: lastModel,
-    turns,
-  };
+  return { status: "max_steps", answer: `Reached step limit (${maxSteps}).`, steps: maxSteps, llmCalls, cacheHits };
+}
+
+// ---------------------------------------------------------------------------
+// Tool dispatch
+// ---------------------------------------------------------------------------
+
+interface DispatchResult {
+  toolResultText: string;
+  ok: boolean;
+  blocker?: BlockerInfo;
+}
+
+async function dispatch(
+  cdp: CdpLike,
+  toolCall: { name: string; input: Record<string, any> },
+  snap: Awaited<ReturnType<typeof captureSnapshot>>,
+  profile: Record<string, unknown>,
+  allowFinalSubmit: boolean,
+  emailVerifier?: EmailVerifier,
+  sessionStart?: Date,
+): Promise<DispatchResult> {
+  const { name, input } = toolCall;
+  const id = typeof input.id === "number" ? input.id : undefined;
+  const el = id !== undefined ? snap.elements.find((e) => e.id === id) : undefined;
+  const hints = el ? { role: el.role, label: el.label, tag: el.tag } : undefined;
+
+  switch (name) {
+    case "read_state": {
+      // Optionally wait for the DOM to settle first (async typeahead results).
+      const waitMs = typeof input.wait_ms === "number" ? input.wait_ms : 0;
+      if (waitMs > 0) await waitForDomSettle(cdp, waitMs);
+      const fresh = await captureSnapshot(cdp).catch(() => null);
+      return {
+        toolResultText: fresh ? formatSnapshot(fresh) : "Snapshot failed.",
+        ok: !!fresh,
+      };
+    }
+
+    case "fill": {
+      if (id === undefined) return { toolResultText: "fill: missing id", ok: false };
+      const value = String(input.value ?? "");
+      const result = await fillField(cdp, id, value, hints);
+      if (result.ok) {
+        // Quick verify
+        const vr = await verifyFill(cdp, id, value);
+        return { toolResultText: vr.evidence, ok: vr.ok };
+      }
+      return { toolResultText: result.output, ok: false };
+    }
+
+    case "click": {
+      if (id === undefined) return { toolResultText: "click: missing id", ok: false };
+      const beforeUrl = snap.url;
+      const result = await clickElement(cdp, id, hints);
+      if (result.ok) {
+        // Check if URL changed (navigation). Most clicks open modals / expand
+        // sections / toggle controls and never navigate, so cap the wait low:
+        // verifyNavigation returns the instant the URL changes, and only burns
+        // the full timeout on the (common) non-navigating case.
+        await sleep(250);
+        const navResult = await verifyNavigation(cdp, beforeUrl, 800);
+        return { toolResultText: navResult.evidence, ok: true };
+      }
+      return { toolResultText: result.output, ok: false };
+    }
+
+    case "select_option": {
+      if (id === undefined) return { toolResultText: "select_option: missing id", ok: false };
+      const value = String(input.value ?? "");
+      const result = await selectOption(cdp, id, value, hints);
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "navigate": {
+      const navUrl = String(input.url ?? "");
+      try {
+        await cdp.send("Page.navigate", { url: navUrl });
+        await waitForReadyState(cdp);
+        await waitForDomSettle(cdp, 4000, 600);
+        return { toolResultText: `Navigated to ${navUrl}`, ok: true };
+      } catch (e: any) {
+        return { toolResultText: `Navigate failed: ${e?.message}`, ok: false };
+      }
+    }
+
+    case "scroll": {
+      const scrollId = typeof input.id === "number" ? input.id : undefined;
+      const dir = (input.direction ?? "down") as "down" | "up";
+      const result = await scrollElement(cdp, scrollId, dir);
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "press_key": {
+      if (id === undefined) return { toolResultText: "press_key: missing id", ok: false };
+      const key = String(input.key ?? "");
+      const result = await pressKey(cdp, id, key, hints);
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "upload_file": {
+      if (id === undefined) return { toolResultText: "upload_file: missing id", ok: false };
+      const docIntent = String(input.document ?? "resume");
+      const filePath = resolveValue(docIntent, profile);
+      if (!filePath) {
+        return {
+          toolResultText: `No ${docIntent} path configured in profile`,
+          ok: false,
+          blocker: { errorCode: "USER_INPUT_REQUIRED", message: `No ${docIntent} file configured in the profile.` },
+        };
+      }
+      const result = await uploadFile(cdp, id, String(filePath));
+      return { toolResultText: result.output, ok: result.ok };
+    }
+
+    case "resolve_profile_value": {
+      const intent = String(input.intent ?? "");
+      const index = Number.isInteger(input.index) && Number(input.index) > 0 ? Number(input.index) : 0;
+      const value = resolveValue(intent, profile, index);
+      const label = index > 0 ? `${intent}[${index}]` : intent;
+      return {
+        toolResultText: value ? `Value for ${label}: "${value}"` : `No profile value for intent "${label}"`,
+        ok: true,
+      };
+    }
+
+    case "verify_email": {
+      if (!emailVerifier) {
+        return {
+          toolResultText: "No email verifier configured. Set GMAIL_IMAP_USER and GMAIL_IMAP_APP_PASSWORD.",
+          ok: false,
+          blocker: { errorCode: "EMAIL_CREDENTIALS_REQUIRED", message: "Gmail IMAP credentials required." },
+        };
+      }
+      const start = sessionStart ?? new Date(Date.now() - 10 * 60 * 1000);
+      const result = await emailVerifier({
+        sessionStart: start,
+        company: input.company ? String(input.company) : undefined,
+        jobTitle: input.job_title ? String(input.job_title) : undefined,
+        platform: undefined,
+        applicationUrl: snap.url,
+      });
+      if (result.status === "blocked") {
+        return {
+          toolResultText: result.blocker?.message ?? "Email verification failed",
+          ok: false,
+          blocker: { errorCode: result.blocker?.errorCode ?? "EMAIL_NOT_FOUND", message: result.blocker?.message ?? "" },
+        };
+      }
+      if (result.kind === "link" && result.link) {
+        return { toolResultText: `Magic link: ${result.link}`, ok: true };
+      }
+      if (result.code) {
+        return { toolResultText: `OTP code: ${result.code}`, ok: true };
+      }
+      return { toolResultText: "Verification email found but no code or link extracted", ok: false };
+    }
+
+    case "done":
+    case "stop":
+      // handled in the main loop before dispatch; if we get here something is off
+      return { toolResultText: `${name} acknowledged`, ok: true };
+
+    default:
+      return { toolResultText: `Unknown tool: ${name}`, ok: false };
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Cache replay
+// ---------------------------------------------------------------------------
+
+async function replayCache(
+  cdp: CdpLike,
+  actions: LoopAction[],
+  elements: Array<{ id: number; role: string; label: string; tag: string }>,
+): Promise<boolean> {
+  for (const action of actions) {
+    const id = typeof action.params.id === "number" ? action.params.id : undefined;
+    const el = id !== undefined ? elements.find((e) => e.id === id) : undefined;
+    const hints = el ? { role: el.role, label: el.label, tag: el.tag } : undefined;
+
+    switch (action.tool) {
+      case "fill": {
+        if (id === undefined) return false;
+        const r = await fillField(cdp, id, String(action.params.value ?? ""), hints);
+        if (!r.ok) return false;
+        break;
+      }
+      case "click": {
+        if (id === undefined) return false;
+        const r = await clickElement(cdp, id, hints);
+        if (!r.ok) return false;
+        break;
+      }
+      case "select_option": {
+        if (id === undefined) return false;
+        const r = await selectOption(cdp, id, String(action.params.value ?? ""), hints);
+        if (!r.ok) return false;
+        break;
+      }
+      default:
+        // Non-element actions (navigate, scroll) — skip
+    }
+    await sleep(150);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+function blocked(b: BlockerInfo, steps: number, llmCalls: number, cacheHits: number): AgentResult {
+  return { status: "blocked", answer: `[${b.errorCode}] ${b.message}`, steps, blocker: b, llmCalls, cacheHits };
+}
+
+/**
+ * Append a short, actionable recovery hint to a FAILED tool result (chrome-agent's
+ * hint convention: every error tells the agent what to do next). The result text is
+ * folded into the next perception turn, so a one-liner lets the model self-correct
+ * rather than repeat the same failing call until the loop guard trips.
+ */
+export function appendActionHint(text: string): string {
+  if (/\bHint:/.test(text)) return text; // don't double-up
+  const t = text.toLowerCase();
+  let hint: string;
+  if (/cannot resolve|stale|missing id|\bnot in\b/.test(t)) {
+    hint = "Hint: the element id is likely stale after a DOM change — call read_state to get fresh ids, then retry.";
+  } else if (/not found/.test(t)) {
+    hint = "Hint: open the control, then read_state to see the actual options before select_option (use an exact visible label).";
+  } else {
+    hint = "Hint: call read_state to refresh the page state, then retry.";
+  }
+  return `${text}\n${hint}`;
+}
+
+function textOf(content: any[]): string {
+  return content.filter((b: any) => b.type === "text").map((b: any) => b.text).join(" ").trim();
+}
+
+function fingerprint(s: string): string {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h) ^ s.charCodeAt(i);
+  return `${s.length}:${(h >>> 0).toString(16)}`;
+}
+
+function saveCache(cache: ActCache, key: string, url: string, actions: LoopAction[]): void {
+  if (actions.length === 0) return;
+  cache.set(key, { key, actions: [...actions], url, updatedAt: new Date().toISOString() });
+}
+
+function emit(onStep: ((e: StepEvent) => void) | undefined, evt: StepEvent): void {
+  try { onStep?.(evt); } catch { /* non-fatal */ }
+}
+
+/**
+ * For SPAs (Workday React), readyState fires before the React tree renders.
+ * Poll for at least 1 accessible node or 5 DOM elements before proceeding.
+ * Gives up after 8s and proceeds anyway.
+ */
+async function waitForSpaSettle(cdp: CdpLike, timeoutMs = 8000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const ax = await cdp.send<any>("Accessibility.getFullAXTree", {});
+      const nodes = ax?.nodes ?? [];
+      const interactive = nodes.filter((n: any) => !n.ignored && n.role?.value);
+      if (interactive.length > 2) return;
+    } catch { /* ignore */ }
+    await sleep(300);
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+/** Retry LLM calls on 429 rate-limit with exponential back-off (max 3 retries). */
+async function callLLMWithRetry(
+  fn: LLMCallFn,
+  params: Parameters<LLMCallFn>[0],
+): Promise<Awaited<ReturnType<LLMCallFn>>> {
+  const DELAYS = [15000, 30000, 60000]; // 15s, 30s, 60s
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= DELAYS.length; attempt++) {
+    try {
+      return await fn(params);
+    } catch (e: any) {
+      const msg = String(e?.message ?? e ?? "");
+      const is429 = e?.status === 429 || msg.includes("429") || msg.includes("rate_limit") || msg.includes("rate limit");
+      if (is429 && attempt < DELAYS.length) {
+        const wait = DELAYS[attempt]!;
+        console.error(`[loop] rate-limited — waiting ${wait / 1000}s before retry ${attempt + 1}/${DELAYS.length}…`);
+        await sleep(wait);
+        lastErr = e;
+        continue;
+      }
+      throw e;
+    }
+  }
+  throw lastErr;
 }

@@ -1,166 +1,76 @@
-# Hanzi Browse
+# Job Auto Apply — Local Runner
 
-Give your AI agent a real browser — with your existing logins, cookies, and sessions.
-
-**Two ways to use it:**
-- **Use locally** — MCP server for Claude Code, Cursor, Codex, and other AI coding agents
-- **Build with it** — REST API + TypeScript SDK for embedding browser automation in your product
-
-## Quick Start (MCP)
-
-```bash
-npx hanzi-browse setup
-```
-
-This installs the Chrome extension and configures your AI agent. One command, done.
-
-**Prerequisites:** Chrome must be open with the [Hanzi extension](https://chromewebstore.google.com/detail/hanzi-browse/iklpkemlmbhemkiojndpbhoakgikpmcd) installed.
-
-## Quick Start (API)
-
-```bash
-npm install @hanzi/browser-agent
-```
-
-```typescript
-import { HanziClient } from '@hanzi/browser-agent';
-
-const client = new HanziClient({ apiKey: 'hic_live_...' });
-
-// 1. Pair a browser — give the URL to your user
-const { pairingToken } = await client.createPairingToken();
-// User visits: https://api.hanzilla.co/pair/{pairingToken}
-
-// 2. Find their connected session
-const sessions = await client.listSessions();
-const browser = sessions.find(s => s.status === 'connected');
-
-// 3. Run a task (polls until complete)
-const result = await client.runTask({
-  browserSessionId: browser.id,
-  task: 'Go to example.com and read the page title',
-});
-console.log(result.answer);
-```
-
-Full API docs: [browse.hanzilla.co/docs.html](https://browse.hanzilla.co/docs.html)
-
-## MCP Tools
-
-### `browser_start`
-
-Start a browser task. **Blocks until complete or timeout**.
-
-```
-browser_start(
-  task: "Search for flights to Tokyo on Google Flights",
-  url: "https://flights.google.com",        // optional starting URL
-  context: "Departing March 15, economy"     // optional extra info
-)
-
-→ {
-  "session_id": "abc123",
-  "status": "complete",
-  "answer": "Found 3 flights: JAL $850, ANA $920, United $780",
-  "total_steps": 8,
-  "recent_steps": ["Opened Google Flights", "Set destination to Tokyo", ...]
-}
-```
-
-### `browser_message`
-
-Send follow-up instructions to an existing session.
-
-```
-browser_message(session_id: "abc123", message: "Book the cheapest one")
-```
-
-### `browser_status`
-
-Check known sessions and their latest status.
-
-```
-browser_status()                     // all active sessions
-browser_status(session_id: "abc123") // specific session
-```
-
-### `browser_stop`
-
-Stop a task.
-
-```
-browser_stop(session_id: "abc123")
-browser_stop(session_id: "abc123", remove: true)  // also close window
-```
-
-### `browser_screenshot`
-
-Capture the current browser state as an image.
-
-```
-browser_screenshot(session_id: "abc123")
-```
-
-## Examples
-
-**Logged-in workflows:**
-```
-browser_start("Go to Jira, find my open tickets, and summarize what needs attention")
-```
-
-**Multi-turn:**
-```
-s = browser_start("Go to LinkedIn and find AI Engineer jobs in Montreal")
-browser_message(s.session_id, "Click into the Cohere job and tell me the requirements")
-browser_message(s.session_id, "Apply to this job using my profile")
-```
-
-**Parallel execution:**
-```
-browser_start("Check flight prices to Tokyo")
-browser_start("Check hotel prices in Shibuya")
-// Both run simultaneously in separate windows
-```
-
-## Configuration
-
-| Environment Variable | Default | Description |
-|---|---|---|
-| `HANZI_BROWSE_MAX_SESSIONS` | `5` | Max concurrent browser tasks |
-| `HANZI_BROWSE_TIMEOUT_MS` | `300000` | Task timeout (ms) |
-| `WS_RELAY_PORT` | `7862` | WebSocket relay port |
-
-## Skills
-
-The server exposes MCP prompts that clients auto-discover:
-
-| Prompt | Description |
-|--------|-------------|
-| `linkedin-prospector` | Goal-driven LinkedIn outreach |
-| `e2e-tester` | Test your app in a real browser with screenshots |
-| `social-poster` | Post across LinkedIn, Twitter, Reddit from your browser |
-| `x-marketer` | Find X/Twitter conversations and draft voice-matched replies |
-
-```bash
-hanzi-browser skills                              # list available skills
-hanzi-browser skills install linkedin-prospector   # install SKILL.md to your project
-```
+Agentic browser automation for job applications. The runner attaches to a real Chrome session over the Chrome DevTools Protocol (CDP) and runs a single LLM tool-call loop: snapshot the page → the model picks one action → dispatch → verify → repeat. The LLM never sees a CSS selector; it addresses elements by the numeric ids the snapshot emits.
 
 ## Architecture
 
 ```
-AI Agent (Claude Code, Cursor, etc.)
-    ↓ MCP Protocol (stdio)
-MCP Server (this package)
-    ↓ WebSocket
-Chrome Extension
-    ↓ Chrome DevTools Protocol
-User's Real Browser
+src/
+  cli.ts          # single entry point + JSONL/tool-trace/screenshot run logging
+  agent/          # the ONE agentic loop: prompts, tool schemas, loop-guard,
+                  # fill/navigation verification, per-page action cache
+  perception/     # CDP snapshot (indexed element list) + set-of-marks screenshots
+  action/         # fill / click / select / scroll / press_key / upload via CDP
+  browser/        # CDP attach + readiness/settle helpers
+  domain/         # deterministic, no-LLM logic: profile value resolver,
+                  # safety policy (sensitive fields, final-submit gate),
+                  # Gmail IMAP verification (OTP / magic links)
+  llm/            # provider clients (Bedrock, Ollama, NVIDIA) behind one callLLM
 ```
 
-> **Principle**: Hanzi is for real browser work in your signed-in Chrome.
-> Agents should prefer code, logs, APIs, and existing tools first. Use Hanzi when the job needs a real browser session.
+Safety gates run **before** dispatch: sensitive fields (SSN, payment, DOB, CAPTCHA) and final-submit buttons are blocked unless explicitly permitted. A loop-guard stops repeated failing actions; a per-page-fingerprint cache replays known pages without LLM calls.
 
-## License
+## Setup
 
-[Polyform Noncommercial 1.0.0](../LICENSE)
+```bash
+npm install
+npm run build
+```
+
+Start Chrome with remote debugging:
+
+```powershell
+chrome.exe --remote-debugging-port=9222 --user-data-dir="<some-empty-dir>"
+```
+
+Copy `../profile/profile.example.json` to `../profile/profile.json` and fill in real applicant data (it is gitignored — never commit it). Resume / cover-letter paths in the profile should also live under `profile/`.
+
+Configure the LLM provider by copying `../models.properties.example` to `models.properties`.
+
+Optional — email verification (OTP codes / magic links) during sign-up flows:
+
+```
+GMAIL_IMAP_USER=you@gmail.com
+GMAIL_IMAP_APP_PASSWORD=<gmail app password>
+```
+
+## Run
+
+```bash
+node dist/cli.js --task "Apply to this job using my profile" --url "https://example.com/job"
+```
+
+Options:
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--task` | (required) | Natural-language task for the agent |
+| `--url` | — | Starting URL |
+| `--profile` | `./profile/profile.json` | Applicant profile JSON |
+| `--model` | from `models.properties` | Override the model id |
+| `--max-steps` | `60` | Step budget |
+| `--debug-port` | `9222` | Chrome remote-debugging port |
+| `--allow-final-submit` | off | Permit clicking the final Submit button |
+| `--no-cache` | off | Disable per-page action cache (read + write) |
+| `--log-dir` | `./run-logs` | Where JSONL logs / tool traces / screenshots go |
+| `--verbose` | off | Print step events to stdout |
+
+Every run writes three artifacts to the log dir: a JSONL of all LLM requests/responses, a human-readable tool trace (exactly what each tool did and what the model saw next), and per-step set-of-marks screenshots.
+
+## Test
+
+```bash
+npm test
+```
+
+Browser-gated tests skip automatically when no launchable local browser is available.

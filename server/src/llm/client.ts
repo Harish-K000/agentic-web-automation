@@ -1,30 +1,24 @@
 /**
- * LLM Client — Claude Code CLI mode
+ * llm/client.ts — the single LLM entry point for the agent loop.
  *
- * Uses the official @anthropic-ai/sdk instead of raw fetch.
- * Credentials are resolved from:
- *   1. ANTHROPIC_API_KEY env var  → direct API key
- *   2. ~/.claude/.credentials.json → Claude Code OAuth (reuses `claude login` session)
- *   3. macOS Keychain               → Claude Code OAuth
- *
- * Vertex AI (Gemini) is kept as an optional override: set VERTEX_SERVICE_ACCOUNT_JSON
- * env var to re-enable it. Otherwise the project runs entirely on Claude.
+ * The provider is chosen explicitly via models.properties (bedrock | ollama |
+ * nvidia). Each provider adapter converts the Anthropic-shaped message format
+ * defined here at its API boundary; the loop itself stays transport-agnostic
+ * and branches only on the active provider's Capabilities.
  */
 
-import Anthropic from "@anthropic-ai/sdk";
-import {
-  resolveCredentials,
-  refreshClaudeToken,
-  saveClaudeCredentials,
-  type CredentialSource,
-} from "./credentials.js";
-import { callVertexLLM, isVertexConfigured } from "./vertex.js";
+import { callBedrockLLM, BEDROCK_CAPABILITIES } from "./bedrock.js";
+import { callOllamaLLM, OLLAMA_CAPABILITIES } from "./ollama.js";
+import { callNvidiaLLM, NVIDIA_CAPABILITIES } from "./nvidia.js";
+import { getModelConfig } from "./config.js";
+import type { Capabilities } from "./capabilities.js";
 
-// ─── Re-exported types (unchanged — loop.ts depends on these) ───────────────
+// ─── Canonical message types (Anthropic-shaped; loop.ts depends on these) ───
 
 export interface ContentBlockText {
   type: "text";
   text: string;
+  cache_control?: { type: "ephemeral" };
 }
 
 export interface ContentBlockImage {
@@ -71,8 +65,6 @@ export interface LLMResponse {
   stop_reason: string;
   usage: { input_tokens: number; output_tokens: number };
   model?: string;
-  /** Kept for Vertex AI compatibility — unused in Claude mode */
-  _rawGeminiParts?: any[];
 }
 
 export interface CallLLMParams {
@@ -85,172 +77,24 @@ export interface CallLLMParams {
   onText?: (chunk: string) => void;
 }
 
-// ─── Config ─────────────────────────────────────────────────────────────────
+// ─── Provider dispatch ───────────────────────────────────────────────────────
 
-/** Default model — Claude Haiku 4.5 is fast and cheap; swap to sonnet/opus as needed */
-const DEFAULT_MODEL = "claude-haiku-4-5-20251001";
-const DEFAULT_MAX_TOKENS = 16384;
+const ACTIVE_PROVIDERS = {
+  bedrock: { call: callBedrockLLM, capabilities: BEDROCK_CAPABILITIES },
+  ollama: { call: callOllamaLLM, capabilities: OLLAMA_CAPABILITIES },
+  nvidia: { call: callNvidiaLLM, capabilities: NVIDIA_CAPABILITIES },
+} as const;
 
-let cachedSource: CredentialSource | null = null;
-
-function getSource(): CredentialSource {
-  if (!cachedSource) cachedSource = resolveCredentials();
-  if (!cachedSource) {
-    throw new Error(
-      "No credentials found. Set ANTHROPIC_API_KEY or run `claude login`"
-    );
-  }
-  return cachedSource;
+/** Return the capabilities of the provider that callLLM() will dispatch to. */
+export function getActiveCapabilities(): Capabilities {
+  return ACTIVE_PROVIDERS[getModelConfig().provider].capabilities;
 }
 
-/**
- * Build an Anthropic SDK client from a resolved credential source.
- * OAuth tokens are passed as Bearer auth; API keys use the standard header.
- */
-function buildClient(source: CredentialSource): Anthropic {
-  if (source.type === "api_key") {
-    return new Anthropic({ apiKey: source.apiKey });
-  }
-
-  if (source.type === "claude_oauth") {
-    // Use Claude Code's OAuth access token.
-    // The extra headers match what the Claude Code CLI sends to Anthropic.
-    return new Anthropic({
-      authToken: source.credentials.accessToken,
-      defaultHeaders: {
-        "anthropic-dangerous-direct-browser-access": "true",
-        "anthropic-beta":
-          "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14",
-        "x-app": "cli",
-        "user-agent": "claude-code/2.1.29",
-      },
-    });
-  }
-
-  throw new Error(
-    "Codex credentials are not supported in Claude Code CLI mode. " +
-      "Set ANTHROPIC_API_KEY or run `claude login` instead."
-  );
+/** Convenience: the name of the active provider. */
+export function getActiveProviderName(): string {
+  return getActiveCapabilities().name;
 }
 
-// ─── Main call ───────────────────────────────────────────────────────────────
-
-/**
- * Call the LLM using the Anthropic SDK.
- *
- * Routes to Vertex AI (Gemini) only if VERTEX_SERVICE_ACCOUNT_JSON is set.
- * Otherwise always uses Claude via SDK + Claude Code credentials.
- */
 export async function callLLM(params: CallLLMParams): Promise<LLMResponse> {
-  // Optional legacy override: Vertex AI (Gemini)
-  if (isVertexConfigured()) {
-    return callVertexLLM(params);
-  }
-
-  const {
-    messages,
-    system,
-    tools,
-    model = DEFAULT_MODEL,
-    maxTokens = DEFAULT_MAX_TOKENS,
-    signal,
-    onText,
-  } = params;
-
-  let source = getSource();
-
-  // Flatten system blocks to a single string (SDK accepts string for system)
-  const systemText = system.map((s) => s.text).join("\n\n");
-
-  // Our Message type is structurally identical to Anthropic.MessageParam
-  const sdkMessages = messages as Anthropic.MessageParam[];
-
-  // Map our Tool type to the SDK's Tool shape
-  const sdkTools: Anthropic.Tool[] = tools.map((t) => ({
-    name: t.name,
-    description: t.description,
-    input_schema: t.input_schema as Anthropic.Tool["input_schema"],
-  }));
-
-  /**
-   * Perform one SDK call. Extracted so we can retry after a token refresh.
-   */
-  async function attempt(currentSource: CredentialSource): Promise<LLMResponse> {
-    const client = buildClient(currentSource);
-
-    const stream = client.messages.stream(
-      {
-        model,
-        max_tokens: maxTokens,
-        system: systemText,
-        messages: sdkMessages,
-        ...(sdkTools.length > 0 && { tools: sdkTools }),
-      },
-      { signal: signal as any }
-    );
-
-    // Stream text deltas to the caller as they arrive
-    if (onText) {
-      stream.on("text", onText);
-    }
-
-    const final = await stream.finalMessage();
-
-    // Convert SDK content blocks → our internal ContentBlock format
-    const content: ContentBlock[] = final.content.map((block) => {
-      if (block.type === "text") {
-        return { type: "text", text: block.text } satisfies ContentBlockText;
-      }
-      if (block.type === "tool_use") {
-        return {
-          type: "tool_use",
-          id: block.id,
-          name: block.name,
-          input: block.input as Record<string, any>,
-        } satisfies ContentBlockToolUse;
-      }
-      // Fallback — shouldn't happen for our use-case
-      return { type: "text", text: "" } satisfies ContentBlockText;
-    });
-
-    return {
-      content,
-      stop_reason: final.stop_reason ?? "end_turn",
-      usage: {
-        input_tokens: final.usage.input_tokens,
-        output_tokens: final.usage.output_tokens,
-      },
-      model: final.model,
-    };
-  }
-
-  try {
-    return await attempt(source);
-  } catch (err: any) {
-    // Auto-refresh Claude Code OAuth token on 401 / 403 and retry once
-    const status: number | undefined = err?.status ?? err?.statusCode;
-    if (
-      (status === 401 || status === 403) &&
-      source.type === "claude_oauth" &&
-      source.credentials.refreshToken
-    ) {
-      console.error("[LLM] Got 401/403, refreshing Claude Code OAuth token…");
-      try {
-        const newCreds = await refreshClaudeToken(source.credentials.refreshToken);
-        saveClaudeCredentials(newCreds);
-        cachedSource = { type: "claude_oauth", credentials: newCreds };
-        return await attempt(cachedSource);
-      } catch (refreshErr: any) {
-        throw new Error(`Token refresh failed: ${refreshErr.message}`);
-      }
-    }
-    throw err;
-  }
-}
-
-/**
- * Reset the cached credential source (e.g. after a manual credential update).
- */
-export function resetCredentialCache(): void {
-  cachedSource = null;
+  return ACTIVE_PROVIDERS[getModelConfig().provider].call(params);
 }
