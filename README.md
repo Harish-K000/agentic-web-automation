@@ -1,6 +1,8 @@
-# Job Auto Apply
+# Agentic Browser Automation
 
-An agentic job-application runner: a single LLM tool-call loop drives a real Chrome session over CDP to fill out ATS applications (Workday, Greenhouse, Lever, …) from a local profile, with hard safety gates around sensitive data and final submission.
+> Applied to autonomous job applications across ATS platforms (Workday, Greenhouse, Lever).
+
+A single LLM tool-call loop drives a real Chrome session over CDP: snapshot the page, the model picks one action, dispatch, verify, repeat. The model never sees a CSS selector, it addresses elements by the numeric ids the snapshot emits. Hard safety gates wrap sensitive data and final submission.
 
 The project lives in [`server/`](server/README.md).
 

@@ -1,4 +1,4 @@
-# Job Auto Apply — Local Runner
+# Agentic Browser Automation — Local Runner
 
 Agentic browser automation for job applications. The runner attaches to a real Chrome session over the Chrome DevTools Protocol (CDP) and runs a single LLM tool-call loop: snapshot the page → the model picks one action → dispatch → verify → repeat. The LLM never sees a CSS selector; it addresses elements by the numeric ids the snapshot emits.
 
